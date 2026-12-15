@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>工程估價單生成器</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg">
+<link rel="apple-touch-icon" href="icons/icon.svg">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="loading" class="overlay"><div class="spin"></div><p id="loadingText">載入中…</p></div>
+
+<section id="authView" class="auth hidden">
+  <img id="authLogo" alt="" class="auth-logo">
+  <h1>工程估價單生成器</h1>
+  <p class="muted">機械工程估價（設備安裝／維修／拆裝／更換、配管、銲接、支撐鋼構、輔助吊裝）</p>
+  <label>Email<input id="authEmail" type="email" autocomplete="username"></label>
+  <label>密碼<input id="authPassword" type="password" autocomplete="current-password"></label>
+  <div class="row gap">
+    <button id="loginBtn" class="primary grow">登入</button>
+    <button id="registerBtn" class="grow">註冊</button>
+  </div>
+  <p id="authMsg" class="msg"></p>
+</section>
+
+<div id="appView" class="hidden">
+  <header class="toolbar">
+    <nav class="tabs" id="tabs">
+      <button data-tab="estimate" class="active">估價單</button>
+      <button data-tab="equipment">設備資料庫</button>
+      <button data-tab="catalog">單價資料庫</button>
+      <button data-tab="outputs">成品管理</button>
+    </nav>
+    <span id="saveStatus" class="save-status">已保存</span>
+    <span id="userInfo" class="muted small"></span>
+    <button id="logoutBtn">登出</button>
+  </header>
+
+  <main>
+    <section id="tab-estimate" class="tabpage">
+      <div class="actions">
+        <button id="pickEquipmentBtn">選設備</button>
+        <button id="previewBtn" class="primary">列印 / 存 PDF</button>
+        <button id="excelBtn">下載 Excel</button>
+        <button id="clearBtn" class="danger">清空重填</button>
+      </div>
+      <p id="selectedEquipment" class="muted"></p>
+      <fieldset class="card"><legend>頁首</legend><div class="formgrid" id="headerForm"></div></fieldset>
+      <h2>一、發包材料</h2>
+      <div class="tablewrap"><table class="edit" id="materialTable"></table></div>
+      <p class="subtotal" id="materialSubtotal"></p>
+      <h2>二、發包工資</h2>
+      <div class="tablewrap"><table class="edit" id="laborTable"></table></div>
+      <p class="subtotal" id="laborSubtotal"></p>
+      <fieldset class="card"><legend>費率與頁尾</legend>
+        <div class="formgrid" id="footerForm"></div>
+        <p class="totals" id="totals"></p>
+      </fieldset>
+      <div class="floating">
+        <button id="addMaterialBtn">＋新增材料列</button>
+        <button id="addLaborBtn">＋新增工資列</button>
+      </div>
+    </section>
+
+    <section id="tab-equipment" class="tabpage hidden">
+      <div class="actions">
+        <input id="equipSearch" type="search" placeholder="搜尋設備（輥／轆皆可）" class="grow">
+        <select id="equipArea"></select>
+        <select id="equipTag"></select>
+        <button id="addEquipBtn" class="admin-only">＋新增設備</button>
+      </div>
+      <p class="muted" id="equipCount"></p>
+      <div id="equipList" class="cards"></div>
+    </section>
+
+    <section id="tab-catalog" class="tabpage hidden">
+      <div class="actions">
+        <select id="catalogKind"><option value="material">材料</option><option value="labor">工資</option></select>
+        <input id="catalogSearch" type="search" placeholder="搜尋名稱／分類" class="grow">
+        <select id="catalogCategory"></select>
+        <button id="addCatalogBtn" class="admin-only">＋新增項目</button>
+      </div>
+      <p class="muted" id="catalogNote"></p>
+      <div id="catalogList" class="cards"></div>
+    </section>
+
+    <section id="tab-outputs" class="tabpage hidden">
+      <div class="actions">
+        <input id="outputSearch" type="search" placeholder="搜尋工程名稱／檔名" class="grow">
+        <select id="outputKind"><option value="">全部</option><option value="pdf">PDF</option><option value="excel">Excel</option></select>
+      </div>
+      <p class="muted" id="outputCount"></p>
+      <div id="outputList" class="cards"></div>
+    </section>
+  </main>
+</div>
+
+<section id="previewView" class="hidden">
+  <div class="actions preview-actions">
+    <button id="backEditBtn">返回編輯</button>
+    <button id="printBtn">列印</button>
+    <button id="downloadPdfBtn" class="primary">下載 PDF</button>
+  </div>
+  <div id="pages"></div>
+</section>
+
+<div id="dropdown" class="dropdown hidden"></div>
+<div id="modal" class="overlay hidden"><div class="modal-card" id="modalCard"></div></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="vendor/supabase.js"></script>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/exceljs.min.js"></script>
+<script src="logo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
