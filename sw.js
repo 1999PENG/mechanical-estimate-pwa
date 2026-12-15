@@ -1,5 +1,5 @@
 // 只快取程式本身，不快取 Supabase 資料（單價/設備/草稿一律即時讀取）
-const CACHE = "mechanical-estimate-v1";
+const CACHE = "mechanical-estimate-v2";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest",
   "logo.js", "icons/icon.svg",
   "vendor/supabase.js", "vendor/html2canvas.min.js",
@@ -15,5 +15,9 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return; // Supabase 等外部請求不快取
-  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
+  e.respondWith(fetch(e.request).then((res) => {
+    const copy = res.clone();
+    caches.open(CACHE).then((c) => c.put(e.request, copy));
+    return res;
+  }).catch(() => caches.match(e.request)));
 });

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#f7f3e8">
 <title>工程估價單生成器</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
@@ -29,36 +29,61 @@
 <div id="appView" class="hidden">
   <header class="toolbar">
     <nav class="tabs" id="tabs">
-      <button data-tab="estimate" class="active">估價單</button>
-      <button data-tab="equipment">設備資料庫</button>
-      <button data-tab="catalog">單價資料庫</button>
-      <button data-tab="outputs">成品管理</button>
+      <button data-tab="estimate" class="active"><span class="tab-full">估價單</span><span class="tab-short">估價單</span></button>
+      <button data-tab="equipment"><span class="tab-full">設備資料庫</span><span class="tab-short">設備</span></button>
+      <button data-tab="catalog"><span class="tab-full">單價資料庫</span><span class="tab-short">單價</span></button>
+      <button data-tab="outputs"><span class="tab-full">成品管理</span><span class="tab-short">成品</span></button>
     </nav>
-    <span id="saveStatus" class="save-status">已保存</span>
+    <span id="saveStatus" class="save-status">草稿已自動保存</span>
     <span id="userInfo" class="muted small"></span>
     <button id="logoutBtn">登出</button>
   </header>
 
   <main>
     <section id="tab-estimate" class="tabpage">
-      <div class="actions">
-        <button id="pickEquipmentBtn">選設備</button>
-        <button id="previewBtn" class="primary">列印 / 存 PDF</button>
-        <button id="excelBtn">下載 Excel</button>
-        <button id="clearBtn" class="danger">清空重填</button>
+      <div class="actions estimate-actions">
+        <div class="actions-left">
+          <button id="clearBtn" class="danger">清空重填</button>
+          <button id="zoomBtn" aria-pressed="false">放大編輯</button>
+          <details class="help"><summary>說明</summary>
+            <div class="help-body">名稱／單位／單價只能點選帶入，只填數量、備註與頁首頁尾；名稱與價格在單價資料庫修改。選設備＋工作類型會自動帶工程名稱。下載檔名為「工程名稱_機械估價單」。</div>
+          </details>
+        </div>
+        <div class="actions-right">
+          <button id="previewBtn">列印預覽</button>
+          <button id="excelBtn">下載 Excel</button>
+          <button id="printPdfBtn" class="primary">列印 / 存 PDF</button>
+        </div>
       </div>
-      <p id="selectedEquipment" class="muted"></p>
-      <fieldset class="card"><legend>頁首</legend><div class="formgrid" id="headerForm"></div></fieldset>
-      <h2>一、發包材料</h2>
-      <div class="tablewrap"><table class="edit" id="materialTable"></table></div>
-      <p class="subtotal" id="materialSubtotal"></p>
-      <h2>二、發包工資</h2>
-      <div class="tablewrap"><table class="edit" id="laborTable"></table></div>
-      <p class="subtotal" id="laborSubtotal"></p>
-      <fieldset class="card"><legend>費率與頁尾</legend>
-        <div class="formgrid" id="footerForm"></div>
-        <p class="totals" id="totals"></p>
-      </fieldset>
+      <div class="equip-card">
+        <div>機械工程估價：設備安裝／維修／拆裝／更換、配管、銲接、支撐鋼構與輔助吊裝；設備本體由其他單位提供。</div>
+        <button id="pickEquipmentBtn" class="primary equip-pick">選設備</button>
+        <p id="selectedEquipment" class="selected-equipment"></p>
+      </div>
+      <p class="page-info" id="pageInfo">第 1 頁彙總＋明細 1 頁・共 2 頁（每頁 37 列，Letter 直式）</p>
+      <div class="sheet-scroll" id="sheetScroll">
+        <div class="sheet" id="sheet">
+          <div class="sheet-head">
+            <div class="company-row">
+              <img id="sheetLogo" alt="" class="sheet-logo">
+              <input class="company-input" data-header="company" placeholder="公司名稱" aria-label="公司名稱">
+              <input class="plant-input" data-header="plant" placeholder="廠別" aria-label="廠別">
+            </div>
+            <div class="sheet-title">工程估價單</div>
+            <div class="head-fields" id="headerForm"></div>
+          </div>
+          <table class="edit" id="materialTable"></table>
+          <p class="subtotal" id="materialSubtotal"></p>
+          <table class="edit" id="laborTable"></table>
+          <table class="edit note-table" id="noteTable"></table>
+          <p class="subtotal" id="laborSubtotal"></p>
+          <div class="summary-box" id="totals"></div>
+          <div class="sheet-foot">
+            <div class="foot-total">總價　新台幣　百　拾　萬　千　百　拾　元正　NT$</div>
+            <div class="foot-fields" id="footerForm"></div>
+          </div>
+        </div>
+      </div>
       <div class="floating">
         <button id="addMaterialBtn">＋新增材料列</button>
         <button id="addLaborBtn">＋新增工資列</button>
@@ -78,7 +103,11 @@
 
     <section id="tab-catalog" class="tabpage hidden">
       <div class="actions">
-        <select id="catalogKind"><option value="material">材料</option><option value="labor">工資</option></select>
+        <div class="segmented" id="catalogKindSeg">
+          <button data-kind="material" class="active">材料</button>
+          <button data-kind="labor">工資</button>
+        </div>
+        <select id="catalogKind" class="hidden"><option value="material">材料</option><option value="labor">工資</option></select>
         <input id="catalogSearch" type="search" placeholder="搜尋名稱／分類" class="grow">
         <select id="catalogCategory"></select>
         <button id="addCatalogBtn" class="admin-only">＋新增項目</button>
@@ -92,6 +121,8 @@
         <input id="outputSearch" type="search" placeholder="搜尋工程名稱／檔名" class="grow">
         <select id="outputKind"><option value="">全部</option><option value="pdf">PDF</option><option value="excel">Excel</option></select>
       </div>
+      <div class="actions"><button id="manualSavePdfBtn">存目前草稿為 PDF 成品</button>
+      <button id="manualSaveExcelBtn">存目前草稿為 Excel 成品</button></div>
       <p class="muted" id="outputCount"></p>
       <div id="outputList" class="cards"></div>
     </section>
