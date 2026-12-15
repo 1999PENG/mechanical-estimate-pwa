@@ -37,3 +37,33 @@ python3 -m http.server 8765
 - 工資單價依公司規定（新屋廠設計組不銹鋼配管基準工資 2019/08/05），不輕易更新；
   材料單價依比價更新。
 - 設備拆裝工資 5 筆單價為 0 待定價，由管理員在單價資料庫設定。
+
+## 雲端功能
+
+- **預帶文字**：公司名／廠別／設計者／電話／付款條件等存在 Supabase
+  `app_settings`（key `header_defaults`），登入後帶入新草稿；管理員可在估價單頁
+  「預帶文字」修改。預帶值不在 repo 裡。
+- **成品原檔**：下載 PDF／Excel 時同時上傳檔案本體到 Supabase Storage private
+  bucket `finished-products`（路徑以本人 uuid 開頭，RLS 僅本人可存取），
+  成品管理「重新下載」優先下載原檔，無原檔才用草稿快照重新產生；
+  上傳失敗不擋本機下載，會跳提示。手動存成品走同一流程。
+- **載入本機檔案**：工具列「載入本機檔案」可解析 .xlsx／.xls（估價單明細表，
+  跳過彙總頁與重複頁首頁尾）與有文字層的 PDF（新版下載 PDF 含隱形文字層，
+  OMP 類模板亦可）；圖片型／掃描 PDF 會明確報錯且不動草稿。
+  解析後先預覽確認，預設原檔單價，編輯頁可切換「原檔單價／使用資料庫單價」，
+  對應不到資料庫的列維持原價並標示「無資料庫對應」。
+- **單價資料庫**：管理員可複製項目；新增選項、複製與手動改價會標示「手填」
+  （`price_items.is_manual`）。「還原原始資料」把單價還原為種子資料
+  （材料 596＋工資 295，種子存 Supabase 私有表 `seed_price_items`，僅 admin
+  可讀寫，不在 repo），執行前有確認框。
+
+## 第三方函式庫（vendor/）
+
+| 檔案 | 來源 | 授權 |
+|---|---|---|
+| supabase.js | Supabase JS | MIT（vendor/supabase-LICENSE） |
+| html2canvas.min.js | html2canvas | MIT |
+| jspdf.umd.min.js | jsPDF | MIT |
+| exceljs.min.js | ExcelJS | MIT |
+| xlsx.full.min.js | SheetJS xlsx 0.18.5（cdn.jsdelivr.net/npm/xlsx@0.18.5） | Apache-2.0（vendor/xlsx-LICENSE） |
+| pdf.min.js / pdf.worker.min.js | Mozilla pdf.js pdfjs-dist 3.11.174（cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174） | Apache-2.0（vendor/pdfjs-LICENSE） |

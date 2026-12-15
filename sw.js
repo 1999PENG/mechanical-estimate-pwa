@@ -1,9 +1,10 @@
 // 只快取程式本身，不快取 Supabase 資料（單價/設備/草稿一律即時讀取）
-const CACHE = "mechanical-estimate-v2";
+const CACHE = "mechanical-estimate-v4";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest",
   "logo.js", "icons/icon.svg",
   "vendor/supabase.js", "vendor/html2canvas.min.js",
-  "vendor/jspdf.umd.min.js", "vendor/exceljs.min.js"];
+  "vendor/jspdf.umd.min.js", "vendor/exceljs.min.js",
+  "vendor/xlsx.full.min.js", "vendor/pdf.min.js", "vendor/pdf.worker.min.js"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

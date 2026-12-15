@@ -1,82 +1,254 @@
 "use strict";
+/* 工程估價單生成器 PWA 版：UI/UX、字型排版、操作模式、預覽、儲存
+   與單機版一致；只允許差異：登入畫面、資料來源（Supabase）。 */
 const SUPABASE_URL = "https://xdjsjjeoiyvntbxnsmdt.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_7zT9ql9MuVgC56hIRJQN5w_uIAlOZNu";
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
+const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("zh-TW");
 const roundHalfUp = (n) => Math.floor(Number(n) + 0.5);
+const parseNonNeg = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+const isAdmin = () => profile && profile.role === "admin";
 
 let user = null, profile = null, catalog = {material: [], labor: []}, equipment = [];
-let draftId = null, saveTimer = null;
+let draftId = null, headerDefaults = null;
+let view = "estimate", preview = false, printNotice = "";
+let sheetZoom = "fit", sheetScale = 1, showHelp = false;
+let pdfBusy = false, excelBusy = false, importBusy = false;
+let saveStatusText = "";
+const saveTimers = {draft: null, catalog: null, equipment: null};
 
-const HEADER_FIELDS = [
-  ["company","公司名稱"],["plant","廠別"],["estimateNo","發包單號"],["designer","設計者"],
-  ["startDate","預定開工"],["projectName","工程名稱"],["finishDate","預定完工"],
-  ["location","工程地點"],["phone","電話"],["date","日期"]];
-const FOOTER_FIELDS = [
-  ["paymentTerms","付款條件"],["vendorQuote","廠商報價"],["responsible","負責人"],
-  ["address","地址"],["footerPhone","電話"]];
-const blankRow = () => ({name:"",unit:"",price:0,qty:"",remark:"",category:""});
+const EQUIP_FEE_NAMES = ["鷹架搭設", "堆高機", "吊車費用", "高空作業車費用"];
+const WORK_TYPE_MAP = {
+  "新增安裝": {projectSuffix: "安裝工程", laborName: "設備安裝", rowSuffix: "安裝"},
+  "更換": {projectSuffix: "更換工程", laborName: "設備更換", rowSuffix: "更換"},
+  "拆除": {projectSuffix: "拆除工程", laborName: "設備拆除", rowSuffix: "拆除"},
+  "維修拆裝": {projectSuffix: "維修拆裝工程", laborName: "設備拆裝", rowSuffix: "拆裝"},
+};
+const WORK_TYPES = Object.keys(WORK_TYPE_MAP);
+const NOTE_LINES = ["（以上報價需包含工具準備、配合試車、安",
+                    "全防護措施連工帶料製作及安裝及配合夜",
+                    "間加班費用）"];
+const COLS = [4.88, 37, 4.88, 4.88, 11, 11, 15.5];
+const COL_TOTAL = 89.14;
+const COL_PCT = COLS.map((w) => (w / COL_TOTAL) * 100);
+const OPS_COL_PX = 104;
+const EDIT_COL_PCT = COL_PCT.map((pct) => (pct * (752 - OPS_COL_PX)) / 752);
+const PAGE_CONTENT_ROWS = 27;
+
+const blankRow = () => ({name: "", unit: "", price: 0, qty: "", remark: "", category: ""});
+function todayStr(){
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function equipmentFeeRows(){
+  return EQUIP_FEE_NAMES.map((n) => {
+    const it = catalog.labor.find((x) => x.name === n);
+    return it ? {name: it.name, unit: it.unit, price: Number(it.price), qty: "",
+                 remark: "", category: it.category} : blankRow();
+  });
+}
+/* 預帶文字來自 app_settings header_defaults（不寫死在程式碼）；
+   設備費用 4 列＋2 空列，清空後亦然。 */
 function defaultDraft(){
-  return {
-    header:{company:"",plant:"",estimateNo:"",designer:"",startDate:"",projectName:"",
-      finishDate:"",location:"",phone:"",date:new Date().toISOString().slice(0,10)},
-    footer:{paymentTerms:"",vendorQuote:"",responsible:"",address:"",footerPhone:""},
-    rates:{misc:0.10,safety:0.02,management:0.10},
-    materialRows:[blankRow(),blankRow(),blankRow()],
-    laborRows:[blankRow(),blankRow(),blankRow(),blankRow(),blankRow(),blankRow()],
-    equipment:null, workType:""
+  const d = {
+    header: {company: "", plant: "", estimateNo: "", designer: "", startDate: "",
+             projectName: "", finishDate: "", location: "", phone: "", date: todayStr()},
+    footer: {paymentTerms: "", vendorQuote: "", responsible: "", address: "", footerPhone: ""},
+    rates: {misc: 0.10, safety: 0.02, management: 0.10},
+    materialRows: [blankRow(), blankRow(), blankRow()],
+    laborRows: [...equipmentFeeRows(), blankRow(), blankRow()],
+    miscLabor: "",
+    equipment: null, workType: "",
+    imported: false, importedFrom: "", priceMode: "original",
   };
+  if(headerDefaults){
+    Object.assign(d.header, headerDefaults.header || {});
+    Object.assign(d.footer, headerDefaults.footer || {});
+    if(!d.header.date) d.header.date = todayStr();
+  }
+  return d;
 }
 let draft = defaultDraft();
+function normalizeDraft(parsed){
+  const base = defaultDraft();
+  const d = Object.assign(base, parsed || {});
+  d.header = Object.assign({}, base.header, (parsed || {}).header || {});
+  d.footer = Object.assign({}, base.footer, (parsed || {}).footer || {});
+  d.rates = Object.assign({}, base.rates, (parsed || {}).rates || {});
+  if(!Array.isArray(d.materialRows) || !d.materialRows.length) d.materialRows = base.materialRows;
+  if(!Array.isArray(d.laborRows) || !d.laborRows.length) d.laborRows = base.laborRows;
+  if(d.miscLabor === undefined || d.miscLabor === null) d.miscLabor = "";
+  return d;
+}
+function draftHasContent(d){
+  const canon = (x) => JSON.stringify({
+    header: x.header, footer: x.footer, rates: x.rates, miscLabor: x.miscLabor,
+    imported: x.imported, importedFrom: x.importedFrom, priceMode: x.priceMode,
+    equipment: x.equipment, workType: x.workType,
+    materialRows: x.materialRows, laborRows: x.laborRows});
+  return canon(d) !== canon(defaultDraft());
+}
 
-function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.remove("hidden");
-  setTimeout(()=>t.classList.add("hidden"), 3500); }
-function loading(on, text){ $("loading").classList.toggle("hidden", !on);
-  if(text) $("loadingText").textContent = text; }
+/* ---------- 保存狀態：短（≤9字）工具列固定寬 9em，長訊息懸浮卡 ---------- */
+function setSaveStatus(text){
+  saveStatusText = text || "";
+  const shown = saveStatusText || "草稿會自動保存";
+  const long = shown.length > 9 ? shown : "";
+  $("saveStatus").textContent = long ? " " : shown;
+  const box = $("longStatus");
+  if(long){
+    box.innerHTML = `<p role="status">${esc(long)}</p>
+      <button type="button" aria-label="關閉提示" id="longStatusClose">關閉</button>`;
+    box.classList.remove("hidden");
+    $("longStatusClose").onclick = () => setSaveStatus("");
+  } else {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+  }
+}
+function loading(on, text){
+  $("loading").classList.toggle("hidden", !on);
+  if(text) $("loadingText").textContent = text;
+}
 
-/* ---------- 備註自動帶入 ---------- */
+/* ---------- 備註自動帶入（單機版關鍵字與優先序） ---------- */
 function autoRemark(kind, item){
-  const cat = item.category || "", name = item.name || "";
+  const text = `${item.category || ""} ${item.name || ""}`;
   if(kind === "labor"){
-    if(cat.includes("銲口") || name.includes("銲口")) return "含酸洗,不得以噴塗及拋光處理";
+    if((item.category || "").includes("銲口") || (item.name || "").includes("銲口"))
+      return "含酸洗,不得以噴塗及拋光處理";
     return "";
   }
-  if(cat.includes("閥") || name.includes("閥")) return "須提供材料證明";
-  if(cat.includes("鋼管")) return "允強、彰源";
-  if(cat.includes("螺栓") || name.includes("螺栓") || /U\s*BOLT/i.test(cat+name)) return "A2-70";
-  if(/彎頭|三通|立布|法蘭|大小頭|異徑|由令|管帽|襯套|接頭/.test(cat+name)) return "需固融化、酸洗";
+  if(text.includes("閥")) return "須提供材料證明";
+  if(text.includes("鋼管")) return "允強、彰源";
+  if(text.includes("螺栓") || /u[\s-]*bolt/i.test(text)) return "A2-70";
+  const fitting = ["彎頭", "三通", "搭接短管", "法蘭", "大小頭", "立布",
+                   "內牙接頭", "由任", "管帽", "卜申"];
+  if(fitting.some((k) => text.includes(k))) return "需固融化、酸洗";
   return "";
 }
 
 /* ---------- 計算 ---------- */
-function rowTotal(r){ return roundHalfUp((Number(r.qty)||0) * (Number(r.price)||0)); }
+function rowTotal(r){
+  return Math.round(parseNonNeg(r.qty) * Math.round(parseNonNeg(r.price)));
+}
 function calc(){
-  const matRows = draft.materialRows.reduce((s,r)=>s+rowTotal(r),0);
-  const misc = roundHalfUp(matRows * draft.rates.misc);
+  const matRows = draft.materialRows.reduce((s, r) => s + rowTotal(r), 0);
+  const misc = Math.round(matRows * parseNonNeg(draft.rates.misc));
   const material = matRows + misc;
-  const labor = draft.laborRows.reduce((s,r)=>s+rowTotal(r),0);
-  const safety = roundHalfUp(labor * draft.rates.safety);
-  const management = roundHalfUp(labor * draft.rates.management);
-  return {matRows, misc, material, labor, safety, management,
+  const miscLaborAmount = Math.round(parseNonNeg(draft.miscLabor));
+  const labor = draft.laborRows.reduce((s, r) => s + rowTotal(r), 0) + miscLaborAmount;
+  const safety = Math.round(labor * parseNonNeg(draft.rates.safety));
+  const management = Math.round(labor * parseNonNeg(draft.rates.management));
+  return {matRows, misc, material, miscLaborAmount, labor, safety, management,
           total: material + labor + safety + management};
 }
 
-/* ---------- 登入 ---------- */
+/* ---------- fitCellText（sheetSpec.ts 移植：canvas 量測、0.25px 步進、最小 4px） ---------- */
+const SHEET_FONT = `"DFKai-SB", "標楷體", "KaiTi", serif`;
+let measureCtx;
+function getMeasureCtx(){
+  if(measureCtx !== undefined) return measureCtx;
+  try{ measureCtx = document.createElement("canvas").getContext("2d"); }
+  catch(e){ measureCtx = null; }
+  return measureCtx;
+}
+function estimateWidth(text, size){
+  let w = 0;
+  for(const ch of text) w += (ch.codePointAt(0) ?? 0) > 0x2e7f ? size : size * 0.52;
+  return w;
+}
+function fitCellText(text, availWidth, availHeight, opts){
+  const base = 15;
+  opts = opts || {};
+  if(!text) return {fontSize: base, lineHeight: base * 1.35, lines: [""]};
+  const spacing = opts.letterSpacing ?? 0;
+  const ctx = getMeasureCtx();
+  const measure = (t, size) => {
+    let w;
+    if(ctx){ ctx.font = `${size}px ${SHEET_FONT}`; w = ctx.measureText(t).width; }
+    else w = estimateWidth(t, size);
+    return w + spacing * Math.max(0, t.length - 1);
+  };
+  const wrap = (size) => {
+    if(opts.noWrap) return text.split("\n");
+    const lines = [];
+    for(const segment of text.split("\n")){
+      let line = "";
+      for(const ch of segment){
+        if(line && measure(line + ch, size) > availWidth){
+          lines.push(line);
+          line = ch === " " ? "" : ch;
+        } else line += ch;
+      }
+      lines.push(line);
+    }
+    return lines;
+  };
+  const evaluate = (size) => {
+    const lines = wrap(size);
+    const lineHeight = size * (lines.length > 1 ? 1.2 : 1.35);
+    return {fontSize: size, lineHeight, lines};
+  };
+  const fits = (r) =>
+    r.lines.every((l) => measure(l, r.fontSize) <= availWidth + 0.01) &&
+    r.lines.length * r.lineHeight <= availHeight + 0.01;
+  const minSize = 4;
+  const steps = Math.round((base - minSize) / 0.25);
+  let lo = 0, hi = steps;
+  if(fits(evaluate(base))) return evaluate(base);
+  while(lo < hi){
+    const mid = Math.ceil((lo + hi) / 2);
+    if(fits(evaluate(minSize + mid * 0.25))) lo = mid;
+    else hi = mid - 1;
+  }
+  return evaluate(minSize + lo * 0.25);
+}
+function colDesignWidth(col, colSpan, edit){
+  const pcts = edit ? EDIT_COL_PCT : COL_PCT;
+  let pct = 0;
+  for(let i = 0; i < colSpan; i++) pct += pcts[col + i] ?? 0;
+  return (752 * pct) / 100;
+}
+function fitFor(text, col, opts){
+  opts = opts || {};
+  const width = colDesignWidth(col, opts.colSpan ?? 1, opts.edit ?? false) -
+    4 * 2 - 1 - (opts.extraPad ?? 0);
+  return fitCellText(text, width, 28.76 * (opts.rows ?? 1) - 2, {
+    letterSpacing: opts.letterSpacing, noWrap: opts.noWrap});
+}
+function fitStyle(fit){
+  return `--fit-font:${fit.fontSize}px;--fit-line:${fit.lineHeight}px`;
+}
+function fitTextHtml(text, col, opts){
+  opts = opts || {};
+  const fit = fitFor(text, col, {
+    colSpan: opts.colSpan, rows: opts.rows, edit: opts.edit,
+    extraPad: opts.extraPad, letterSpacing: opts.letterSpacing,
+    noWrap: opts.align !== undefined && opts.align !== "left"});
+  const align = opts.align ? `text-align:${opts.align};` : "";
+  const ls = opts.letterSpacing ? `letter-spacing:${opts.letterSpacing}px;` : "";
+  const amt = opts.amt ? ` data-amt="${opts.amt}"` : "";
+  const sub = opts.subtotal ? ` data-subtotal="${opts.subtotal}"` : "";
+  return `<span class="fit-text" style="display:block;${fitStyle(fit)};${align}${ls}"${amt}${sub}>` +
+    fit.lines.map((line) => `<span class="fit-line">${esc(line)}</span>`).join("") + `</span>`;
+}
+
+/* ---------- 登入與資料載入（資料來源差異） ---------- */
 async function ensureProfile(){
   const {data} = await sb.from("profiles").select("*").eq("id", user.id).maybeSingle();
   if(data){ profile = data; return; }
-  const {data:ins, error} = await sb.from("profiles")
-    .insert({id:user.id, email:user.email, role:"user"}).select().single();
-  if(error){ profile = {role:"user", email:user.email}; }
-  else profile = ins;
+  const {data: ins, error} = await sb.from("profiles")
+    .insert({id: user.id, email: user.email, role: "user"}).select().single();
+  profile = error ? {role: "user", email: user.email} : ins;
 }
 async function fetchAll(table, order){
-  const out = []; const page = 1000;
-  for(let from=0;;from+=page){
+  const out = [], page = 1000;
+  for(let from = 0;; from += page){
     const {data, error} = await sb.from(table).select("*")
-      .order(order).range(from, from+page-1);
+      .order(order).range(from, from + page - 1);
     if(error) throw error;
     out.push(...data);
     if(data.length < page) break;
@@ -84,44 +256,63 @@ async function fetchAll(table, order){
   return out;
 }
 async function loadData(){
-  loading(true, "讀取單價與設備資料庫（伺服器在愛爾蘭，稍等一下）…");
+  loading(true, "載入估價單、單價與設備資料中…");
   const [prices, equip] = await Promise.all([
-    fetchAll("price_items","sort_order"), fetchAll("equipment","sort_order")]);
-  catalog.material = prices.filter(p=>p.kind==="material");
-  catalog.labor = prices.filter(p=>p.kind==="labor");
+    fetchAll("price_items", "sort_order"), fetchAll("equipment", "sort_order")]);
+  catalog.material = prices.filter((p) => p.kind === "material");
+  catalog.labor = prices.filter((p) => p.kind === "labor");
   equipment = equip;
-  const {data:d} = await sb.from("drafts").select("*")
-    .eq("owner", user.id).order("updated_at",{ascending:false}).limit(1).maybeSingle();
-  if(d){ draftId = d.id; draft = Object.assign(defaultDraft(), d.content); }
-  else {
-    const equipNames=["鷹架搭設","堆高機","吊車費用","高空作業車費用"];
-    equipNames.forEach((n,i)=>{ const it=catalog.labor.find(x=>x.name===n);
-      if(it) draft.laborRows[i]={name:it.name,unit:it.unit,price:Number(it.price),qty:"",remark:"",category:it.category}; });
+  const {data: setting} = await sb.from("app_settings").select("value")
+    .eq("key", "header_defaults").maybeSingle();
+  headerDefaults = setting ? setting.value : null;
+  const {data: d} = await sb.from("drafts").select("*")
+    .eq("owner", user.id).order("updated_at", {ascending: false}).limit(1).maybeSingle();
+  if(d){
+    draftId = d.id;
+    draft = normalizeDraft(d.content);
+    /* 舊草稿全空白時補預帶文字與設備費用列（不覆寫已填內容） */
+    const blank = ![...draft.materialRows, ...draft.laborRows].some((r) => r.name) &&
+      !draft.header.projectName;
+    if(blank){
+      const def = defaultDraft();
+      for(const k of Object.keys(def.header))
+        if(def.header[k] && !draft.header[k]) draft.header[k] = def.header[k];
+      for(const k of Object.keys(def.footer))
+        if(def.footer[k] && !draft.footer[k]) draft.footer[k] = def.footer[k];
+      if(!draft.laborRows.some((r) => r.name)) draft.laborRows = def.laborRows;
+    }
+  } else {
+    draft = defaultDraft();
   }
   loading(false);
 }
 async function enterApp(){
-  await ensureProfile();
-  await loadData();
+  try{
+    await ensureProfile();
+    await loadData();
+  } catch(e){
+    loading(false);
+    $("authView").classList.remove("hidden");
+    $("authMsg").textContent = "資料載入失敗，請檢查連線後重新登入。";
+    return;
+  }
   $("authView").classList.add("hidden");
   $("appView").classList.remove("hidden");
-  $("userInfo").textContent = user.email + (profile.role==="admin" ? "（管理員）" : "");
-  document.querySelectorAll(".admin-only").forEach(el =>
-    el.classList.toggle("hidden", profile.role!=="admin"));
+  $("userInfo").textContent = user.email + (isAdmin() ? "（管理員）" : "");
+  setSaveStatus("");
   renderAll();
 }
 $("loginBtn").onclick = async () => {
-  loading(true,"登入中…");
+  loading(true, "載入估價單、單價與設備資料中…");
   const {data, error} = await sb.auth.signInWithPassword(
-    {email:$("authEmail").value.trim(), password:$("authPassword").value});
-  loading(false);
-  if(error){ $("authMsg").textContent = "登入失敗：" + error.message; return; }
+    {email: $("authEmail").value.trim(), password: $("authPassword").value});
+  if(error){ loading(false); $("authMsg").textContent = "登入失敗：" + error.message; return; }
   user = data.user; enterApp();
 };
 $("registerBtn").onclick = async () => {
-  loading(true,"註冊中…");
+  loading(true, "載入估價單、單價與設備資料中…");
   const {data, error} = await sb.auth.signUp(
-    {email:$("authEmail").value.trim(), password:$("authPassword").value});
+    {email: $("authEmail").value.trim(), password: $("authPassword").value});
   loading(false);
   if(error){ $("authMsg").textContent = "註冊失敗：" + error.message; return; }
   if(data.session){ user = data.user; enterApp(); }
@@ -129,791 +320,2464 @@ $("registerBtn").onclick = async () => {
 };
 $("logoutBtn").onclick = async () => { await sb.auth.signOut(); location.reload(); };
 
-/* ---------- 草稿保存 ---------- */
+/* ---------- 保存：草稿 600ms、單價/設備 400ms debounce ---------- */
 function queueSave(){
-  $("saveStatus").textContent = "保存中…";
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(saveDraft, 800);
+  setSaveStatus("保存中…");
+  clearTimeout(saveTimers.draft);
+  saveTimers.draft = setTimeout(saveDraft, 600);
 }
 async function saveDraft(){
-  const payload = {owner:user.id, title:draft.header.projectName||"", content:draft,
-                   updated_at:new Date().toISOString()};
+  const payload = {owner: user.id, title: draft.header.projectName || "",
+                   content: draft, updated_at: new Date().toISOString()};
   let error;
   if(draftId){ ({error} = await sb.from("drafts").update(payload).eq("id", draftId)); }
-  else {
+  else{
     const r = await sb.from("drafts").insert(payload).select("id").single();
     error = r.error; if(r.data) draftId = r.data.id;
   }
-  $("saveStatus").textContent = error ? "保存失敗" : "草稿已自動保存";
-  if(error) toast("草稿保存失敗：" + error.message);
+  setSaveStatus(error ? "草稿保存失敗，請檢查連線後再修改一次" : "草稿已自動保存");
+}
+function queueCatalogSave(){
+  setSaveStatus("保存中…");
+  clearTimeout(saveTimers.catalog);
+  saveTimers.catalog = setTimeout(
+    () => setSaveStatus("單價資料庫已保存"), 400);
+}
+function queueEquipmentSave(){
+  setSaveStatus("保存中…");
+  clearTimeout(saveTimers.equipment);
+  saveTimers.equipment = setTimeout(
+    () => setSaveStatus("設備資料庫已保存"), 400);
+}
+function catalogSaveFailed(){
+  clearTimeout(saveTimers.catalog);
+  setSaveStatus("單價資料庫保存失敗，請檢查連線後再修改一次");
+}
+function equipmentSaveFailed(){
+  clearTimeout(saveTimers.equipment);
+  setSaveStatus("設備資料庫保存失敗，請檢查連線後再修改一次");
 }
 
-/* ---------- 編輯畫面 ---------- */
-function renderForms(){
-  document.querySelectorAll(".company-input,.plant-input").forEach(el=>{
-    el.value = draft.header[el.dataset.header] || ""; });
-  const headOrder = [["estimateNo","發包單號"],["designer","設計者"],["startDate","預定開工"],
-    ["projectName","工程名稱"],["finishDate","預定完工"],["location","工程地點"],
-    ["phone","電話"],["date","日期"]];
-  $("headerForm").innerHTML = headOrder.map(([k,label]) =>
-    `<label class="head-field${k==="projectName"||k==="location"?" wide":""}"><span>${label}</span><input data-header="${k}" value="${esc(draft.header[k])}"${k==="phone"?' class="phone"':""}></label>`).join("");
-  $("footerForm").innerHTML =
-    FOOTER_FIELDS.map(([k,label]) =>
-      `<label class="foot-field"><span>${label}：</span><input data-footer="${k}" value="${esc(draft.footer[k])}"></label>`).join("")
-    + `<div class="rate-fields">` +
-      [["misc","雜項材料"],["safety","環安衛"],["management","管理利潤/保險"]]
-      .map(([k,label]) =>
-        `<label>${label} <input data-rate="${k}" type="number" step="1" min="0" value="${Math.round(draft.rates[k]*100)}">%</label>`).join("")
-      + `</div>`;
-  document.querySelectorAll("[data-header]").forEach(el => el.oninput = () => {
-    draft.header[el.dataset.header] = el.value; queueSave(); });
-  document.querySelectorAll("[data-footer]").forEach(el => el.oninput = () => {
-    draft.footer[el.dataset.footer] = el.value; queueSave(); });
-  document.querySelectorAll("[data-rate]").forEach(el => el.oninput = () => {
-    draft.rates[el.dataset.rate] = (Number(el.value)||0)/100; renderTotals(); queueSave(); });
-  $("selectedEquipment").textContent = draft.equipment
-    ? `已選設備：${draft.equipment.name}（${draft.workType}）` : "";
-  renderNote();
+/* ---------- 自訂確認框（不用原生 confirm） ---------- */
+function openModal(html, overlayClass){
+  const m = $("modal");
+  m.className = "modal-overlay" + (overlayClass ? " " + overlayClass : "");
+  m.innerHTML = html;
+  m.classList.remove("hidden");
 }
-function renderNote(){
-  const lines = ["（以上報價需包含工具準備、配合試車、安",
-                 "全防護措施連工帶料製作及安裝及配合夜",
-                 "間加班費用）"];
-  $("noteTable").innerHTML = colgroup() + lines.map((line,i)=>{
-    const border = i===0 ? "border-bottom:none" : i===2 ? "border-top:none"
-      : "border-top:none;border-bottom:none";
-    return `<tr><td colspan="2" class="note-cell" style="${border}">${line}</td><td></td><td></td><td></td><td></td><td></td></tr>`;
-  }).join("");
+function closeModal(){
+  const m = $("modal");
+  m.classList.add("hidden");
+  m.innerHTML = "";
 }
-function colgroup(){
-  const cols=[4.88,37,4.88,4.88,11,11,15.5], sum=cols.reduce((a,b)=>a+b,0);
-  return "<colgroup>"+cols.map(w=>`<col style="width:${(w/sum*100).toFixed(2)}%">`).join("")+"</colgroup>";
-}
-function renderTable(kind){
-  const rows = kind==="material" ? draft.materialRows : draft.laborRows;
-  const el = $(kind==="material" ? "materialTable" : "laborTable");
-  const section = kind==="material" ? ["一","發包材料"] : ["二","發包工資"];
-  el.innerHTML = colgroup() +
-    (kind==="material" ? `<tr class="col-head"><th>項目</th><th>名稱</th><th>單位</th><th>數量</th><th>單價</th><th>總價</th><th>備註</th></tr>` : "") +
-    `<tr class="section-row"><td class="center">${section[0]}</td><td>${section[1]}</td><td></td><td></td><td></td><td></td><td></td></tr>` +
-    rows.map((r,i) => `<tr>
-      <td class="center item-cell"><span>${i+1}</span>
-        <span class="row-ops"><button data-copy="${kind}:${i}" title="複製列">複製</button><button data-del="${kind}:${i}" title="刪除列">✕</button></span></td>
-      <td class="namecell" data-pick="${kind}:${i}" title="點選選擇項目">${r.name ? esc(r.name) : '<span class="placeholder">點此選擇…</span>'}</td>
-      <td class="center">${esc(r.unit)}</td>
-      <td class="center"><input data-qty="${kind}:${i}" type="number" min="0" step="any" value="${esc(r.qty)}" aria-label="數量"></td>
-      <td class="num">${r.name ? fmt(r.price) : ""}</td>
-      <td class="num">${r.name && r.qty!=="" ? fmt(rowTotal(r)) : ""}</td>
-      <td><input data-remark="${kind}:${i}" value="${esc(r.remark)}" aria-label="備註"></td></tr>`).join("");
-  el.querySelectorAll("[data-pick]").forEach(td => td.onclick = () => {
-    const [k,i] = td.dataset.pick.split(":"); openDropdown(k, Number(i), td); });
-  const bindCell = (sel, field) => el.querySelectorAll(sel).forEach(inp => {
-    inp.oninput = () => {
-      const [k,i] = inp.dataset[field].split(":");
-      const row=(k==="material"?draft.materialRows:draft.laborRows)[i];
-      row[field==="qty"?"qty":"remark"] = inp.value;
-      if(field==="qty"){ renderTotals();
-        inp.closest("tr").children[5].textContent = row.name&&row.qty!==""?fmt(rowTotal(row)):""; }
-      queueSave(); };
-    inp.onclick = (e) => { if(matchMedia("(max-width:700px)").matches && !document.body.classList.contains("zoom-edit")){
-      e.preventDefault(); inp.blur(); openCellEditor(inp, field); } };
-  });
-  bindCell("[data-qty]","qty"); bindCell("[data-remark]","remark");
-  el.querySelectorAll("[data-del]").forEach(btn => btn.onclick = () => {
-    const [k,i] = btn.dataset.del.split(":");
-    (k==="material"?draft.materialRows:draft.laborRows).splice(Number(i),1);
-    renderTable(k); renderTotals(); queueSave(); });
-  el.querySelectorAll("[data-copy]").forEach(btn => btn.onclick = () => {
-    const [k,i] = btn.dataset.copy.split(":");
-    const arr=(k==="material"?draft.materialRows:draft.laborRows);
-    arr.splice(Number(i)+1,0,{...arr[Number(i)]});
-    renderTable(k); renderTotals(); queueSave(); });
-}
-function openCellEditor(inp, field){
-  const label = field==="qty" ? "數量" : "備註";
-  openModal(`<h3>編輯${label}</h3>
-    <input id="cellEditInput" ${field==="qty"?'type="number" min="0" step="any"':""}
-      value="${esc(inp.value)}" style="width:100%;font-size:1.3em;padding:.5em">
-    <div class="row gap" style="margin-top:.8em">
-      <button class="primary grow" id="cellEditSave">確定</button>
-      <button class="grow" id="cellEditCancel">取消</button></div>`);
-  const box=$("cellEditInput"); box.focus(); box.select();
-  $("cellEditCancel").onclick=closeModal;
-  $("cellEditSave").onclick=()=>{ inp.value=box.value; inp.dispatchEvent(new Event("input")); closeModal(); };
-  box.onkeydown=(e)=>{ if(e.key==="Enter") $("cellEditSave").click(); };
-}
-function renderTotals(){
-  const c = calc();
-  $("materialSubtotal").textContent = `小計:${fmt(c.material)}（含雜項材料 ${fmt(c.misc)}）`;
-  $("laborSubtotal").textContent = `小計:${fmt(c.labor)}`;
-  const detailPages = Math.max(1, Math.ceil((draft.materialRows.filter(r=>r.name).length +
-    draft.laborRows.filter(r=>r.name).length + 12) / 26));
-  $("pageInfo").textContent = `第 1 頁彙總＋明細 ${detailPages} 頁・共 ${detailPages+1} 頁（每頁 37 列，Letter 直式）`;
-  $("totals").innerHTML =
-    `<span>一 發包材料 <b>${fmt(c.material)}</b></span>` +
-    `<span>二 發包工資 <b>${fmt(c.labor)}</b></span>` +
-    `<span>三 職業安全衛生費 <b>${fmt(c.safety)}</b></span>` +
-    `<span>四 管理利潤/工程保險 <b>${fmt(c.management)}</b></span>` +
-    `<span class="grand">總計 <b>${fmt(c.total)}</b></span>`;
-}
-function renderAll(){ renderForms(); renderTable("material"); renderTable("labor");
-  renderTotals(); renderEquipment(); renderCatalog(); renderOutputs(); }
-
-/* ---------- 兩層下拉 ---------- */
-let ddState = null;
-function openDropdown(kind, index, anchor){
-  ddState = {kind, index, category:null, focusIdx:-1};
-  const dd = $("dropdown");
-  const rect = anchor.getBoundingClientRect();
-  const ddW = Math.min(560, innerWidth*0.96);
-  dd.style.width = ddW + "px";
-  dd.style.left = Math.max(4, Math.min(rect.left, innerWidth-ddW-4)) + "px";
-  const below = innerHeight - rect.bottom;
-  if(below < 340 && rect.top > below){ dd.style.top = "auto";
-    dd.style.bottom = (innerHeight-rect.top+4) + "px"; }
-  else { dd.style.bottom = "auto"; dd.style.top = (rect.bottom+4) + "px"; }
-  dd.classList.remove("hidden");
-  const items = catalog[kind];
-  const cats = [...new Set(items.map(x=>x.category))];
-  dd.innerHTML = `<div class="dd-head">
-      <input id="ddSearch" class="grow" placeholder="跨分類搜尋…">
-      <button id="ddClose">✕</button></div>
-    <div class="dd-meta" id="ddMeta">${kind==="material"?"材料":"工資"}共 ${items.length} 項・${cats.length} 分類</div>
-    <div class="dd-body" id="ddBody"></div>
-    <div class="dd-foot"><button id="ddAdd">＋ 新增選項（存入單價資料庫）</button>
-      <div id="ddAddForm" class="hidden"></div></div>`;
-  $("ddClose").onclick = closeDropdown;
-  $("ddSearch").oninput = () => renderDropdownBody($("ddSearch").value.trim());
-  $("ddSearch").onkeydown = (e) => {
-    const rows=[...$("ddBody").querySelectorAll("[data-id]")];
-    if(e.key==="ArrowDown"||e.key==="ArrowUp"){ e.preventDefault();
-      ddState.focusIdx = Math.max(0, Math.min(rows.length-1,
-        ddState.focusIdx + (e.key==="ArrowDown"?1:-1)));
-      rows.forEach((r,i)=>r.classList.toggle("dd-focus", i===ddState.focusIdx));
-      if(rows[ddState.focusIdx]) rows[ddState.focusIdx].scrollIntoView({block:"nearest"});
-    } else if(e.key==="Enter" && rows[ddState.focusIdx]){ rows[ddState.focusIdx].click(); }
-  };
-  $("ddAdd").onclick = () => addOptionForm(kind, index);
-  renderDropdownBody("");
-  if(matchMedia("(min-width:701px)").matches) $("ddSearch").focus();
-}
-function closeDropdown(){ $("dropdown").classList.add("hidden"); ddState = null; }
-document.addEventListener("click", (e) => {
-  if(ddState && !$("dropdown").contains(e.target) &&
-     !e.target.closest("[data-pick]")) closeDropdown();
+$("modal").addEventListener("pointerdown", (e) => {
+  if(e.target === $("modal") && $("modal").dataset.dismissable !== "0") closeModal();
 });
-document.addEventListener("keydown", (e) => { if(e.key==="Escape"){ closeDropdown(); closeModal(); }});
-function ddItemHtml(x, showCat){
-  return `<div class="dd-item" data-id="${x.id}"><span>${esc(x.name)}
-    ${showCat?`<br><span class="muted small">${esc(x.category)}</span>`:""}</span>
-    <span>${esc(x.unit)}・${Number(x.price)===0?"待定價":fmt(x.price)}</span></div>`;
+function askConfirm(title, body, confirmLabel, onConfirm){
+  openModal(`<div class="modal-card" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    <h2>${esc(title)}</h2>
+    <p class="modal-body">${esc(body)}</p>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary-text" id="confirmCancel">取消</button>
+      <button type="button" class="btn-confirm-danger" id="confirmYes">${esc(confirmLabel)}</button>
+    </div></div>`);
+  $("confirmCancel").onclick = closeModal;
+  $("confirmYes").onclick = () => { closeModal(); onConfirm(); };
 }
-function renderDropdownBody(keyword){
-  const {kind} = ddState; const items = catalog[kind]; const body = $("ddBody");
-  ddState.focusIdx = -1;
-  if(keyword){
-    const hits = items.filter(x => (x.name+x.category).includes(keyword));
-    $("ddMeta").textContent = `跨分類搜尋「${keyword}」：${hits.length} 項`;
-    body.innerHTML = hits.map(x=>ddItemHtml(x,true)).join("")
-      || `<div class="dd-item">查無項目</div>`;
+
+/* ---------- 放大編輯（符合寬度 zoom<0.65 時點格開啟，即時寫回） ---------- */
+let cellEdit = null;
+function compactEdit(){ return !preview && sheetScale < 0.65; }
+function openCellEditor(config){
+  cellEdit = config;
+  const input = config.multiline
+    ? `<textarea class="cell-edit-input" id="cellEditInput" rows="3" aria-label="${esc(config.label)}（放大編輯）">${esc(config.value)}</textarea>`
+    : `<input class="cell-edit-input" id="cellEditInput" type="${config.type || "text"}"
+        ${config.type === "number" ? 'min="0" step="any" inputmode="decimal"' : ""}
+        aria-label="${esc(config.label)}（放大編輯）" value="${esc(config.value)}">`;
+  openModal(`<div class="modal-card drawer-card" role="dialog" aria-modal="true"
+      aria-label="${esc(config.label)}放大編輯">
+    <h2>${esc(config.label)}</h2>
+    ${config.hint ? `<p class="cell-edit-hint">${esc(config.hint)}</p>` : ""}
+    ${input}
+    <button type="button" class="cell-edit-done" id="cellEditDone">完成</button>
+  </div>`, "drawer");
+  const box = $("cellEditInput");
+  box.focus();
+  box.oninput = () => { cellEdit.value = box.value; cellEdit.onChange(box.value); };
+  box.onkeydown = (e) => { if(e.key === "Enter" && !config.multiline) closeModal(); };
+  $("cellEditDone").onclick = closeModal;
+}
+
+/* ---------- 紙面內容模型（編輯／預覽／PDF／Excel 共用） ---------- */
+function ratePct(key){
+  const v = Math.round(parseNonNeg(draft.rates[key]) * 10000) / 100;
+  return String(v);
+}
+function catalogMatch(kind, name, unit){
+  return catalog[kind].some((x) => x.name === name && x.unit === unit) ||
+         catalog[kind].some((x) => x.name === name);
+}
+function opTd(){ return preview ? "" : `<td class="no-print"></td>`; }
+
+function detailRowItem(kind, row, index){
+  const label = `${kind === "material" ? "材料" : "工資"}第 ${index + 1} 列`;
+  const priceNum = parseNonNeg(row.price);
+  const total = rowTotal(row);
+  const slash = row.name.trim() !== "" && priceNum === 0;
+  const cells = [
+    {text: String(index + 1), align: "center"},
+    {text: row.name},
+    {text: row.unit, align: "center"},
+    {text: String(row.qty ?? ""), align: "center"},
+    {text: priceNum === 0 ? "" : fmt(Math.round(priceNum)), align: "right", slash},
+    {text: slash || total === 0 ? "" : fmt(total), align: "right", slash},
+    {text: row.remark || ""},
+  ];
+  let html;
+  if(preview){
+    html = `<tr data-row="${kind}:${index}">
+      <td class="center">${fitTextHtml(String(index + 1), 0, {align: "center"})}</td>
+      <td>${fitTextHtml(row.name, 1)}</td>
+      <td class="center">${fitTextHtml(row.unit, 2, {align: "center"})}</td>
+      <td class="center">${fitTextHtml(String(row.qty ?? ""), 3, {align: "center"})}</td>
+      <td class="num${slash ? " slash" : ""}">${fitTextHtml(cells[4].text, 4, {align: "right"})}</td>
+      <td class="num${slash ? " slash" : ""}">${fitTextHtml(cells[5].text, 5, {align: "right"})}</td>
+      <td>${fitTextHtml(row.remark || "", 6)}</td></tr>`;
   } else {
-    const cats = [...new Set(items.map(x=>x.category))];
-    $("ddMeta").textContent = `${kind==="material"?"材料":"工資"}共 ${items.length} 項・${cats.length} 分類`;
-    body.innerHTML = cats.map(c => {
-      const list = items.filter(x=>x.category===c);
-      const open = ddState.category===c;
-      return `<div class="dd-cat" data-cat="${esc(c)}"><span>${open?"▾":"▸"} ${esc(c)}</span>
-        <span class="muted">${list.length} 項</span></div>` +
-        (open ? list.map(x=>ddItemHtml(x,false)).join("") : "");
-    }).join("");
-    body.querySelectorAll("[data-cat]").forEach(el => el.onclick = () => {
-      ddState.category = ddState.category===el.dataset.cat ? null : el.dataset.cat;
-      renderDropdownBody(""); });
+    const nameFit = fitFor(row.name || "點選選擇項目…", 1, {edit: true, extraPad: 22});
+    const dbUnmatched = draft.priceMode === "database" && row.origPrice !== undefined &&
+      row.name.trim() !== "" && !catalogMatch(kind, row.name, row.unit);
+    const qtyFit = fitFor(String(row.qty ?? ""), 3, {edit: true, extraPad: 8, noWrap: true});
+    const noteFit = fitFor(row.remark || "", 6, {edit: true, extraPad: 8});
+    html = `<tr data-row="${kind}:${index}">
+      <td class="center">${fitTextHtml(String(index + 1), 0, {align: "center", edit: true})}</td>
+      <td><button type="button" class="name-btn fit-text" style="${fitStyle(nameFit)}"
+        data-pick="${kind}:${index}"
+        aria-label="${esc(label)}名稱（點選開啟選單選取，項目與單價請至單價資料庫修改）"
+        aria-haspopup="listbox">
+        <span style="min-width:0" class="${row.name ? "" : "placeholder"}">${
+          nameFit.lines.map((l) => `<span class="fit-line">${esc(l)}</span>`).join("")}</span>
+        <span aria-hidden="true" class="caret no-print">▼</span></button></td>
+      <td class="center" aria-label="${esc(label)}單位（選取後自動帶入，不可修改）">${
+        fitTextHtml(row.unit, 2, {align: "center", edit: true})}</td>
+      <td><input class="field fit-text center-input" style="${fitStyle(qtyFit)}"
+        data-qty="${kind}:${index}" data-cell="qty:${kind}:${index}"
+        aria-label="${esc(label)}數量" type="number" min="0" step="any"
+        value="${esc(row.qty ?? "")}"></td>
+      <td class="num" aria-label="${esc(label)}單價（選取後自動帶入，不可修改）">${
+        fitTextHtml(priceNum ? fmt(Math.round(priceNum)) : "", 4, {align: "right", edit: true})}</td>
+      <td class="num" data-rowtotal="${kind}:${index}" aria-label="${esc(label)}總價">${
+        fitTextHtml(total ? fmt(total) : "", 5, {align: "right", edit: true})}</td>
+      <td><textarea class="field fit-text note-input" style="${fitStyle(noteFit)}"
+        data-remark="${kind}:${index}" data-cell="remark:${kind}:${index}"
+        aria-label="${esc(label)}備註" rows="1">${esc(row.remark || "")}</textarea></td>
+      <td class="no-print ops-cell">${dbUnmatched
+        ? `<span class="unmatched" title="資料庫無此項，維持原檔單價">無此項</span>` : ""}
+        <button type="button" class="copy-btn" data-copy="${kind}:${index}"
+          aria-label="複製${esc(label)}" title="複製此列">複製</button><button
+          type="button" class="del-btn" data-del="${kind}:${index}"
+          aria-label="刪除${esc(label)}" title="刪除此列">刪除</button></td></tr>`;
   }
-  body.querySelectorAll("[data-id]").forEach(el => el.onclick = () => {
-    const item = catalog[kind].find(x=>x.id===Number(el.dataset.id));
-    pickItem(kind, ddState.index, item); closeDropdown(); });
+  return {kind: "detail", rows: 1, html, cells: [cells]};
 }
-function pickItem(kind, index, item){
-  const rows = kind==="material" ? draft.materialRows : draft.laborRows;
-  rows[index] = {name:item.name, unit:item.unit, price:Number(item.price),
-    qty:rows[index].qty, remark:autoRemark(kind,item), category:item.category};
-  renderTable(kind); renderTotals(); queueSave();
+function sectionItem(mark, title){
+  const e = !preview;
+  return {kind: "section", rows: 1,
+    html: `<tr><td class="center">${fitTextHtml(mark, 0, {align: "center", edit: e})}</td>
+      <td>${fitTextHtml(title, 1, {edit: e})}</td><td></td><td></td><td></td><td></td><td></td>${opTd()}</tr>`,
+    cells: [[{text: mark, align: "center"}, {text: title}]]};
 }
-function addOptionForm(kind, index){
-  const form = $("ddAddForm");
-  form.classList.remove("hidden");
-  form.innerHTML = `<div class="dd-add-grid">
-    <label>分類<input id="aoCat"></label><label>名稱<input id="aoName"></label>
-    <label>單位<input id="aoUnit"></label>
-    <label>單價<input id="aoPrice" type="number" min="0"></label></div>
-    <div class="row gap"><button class="primary grow" id="aoSave">存入資料庫並選用</button>
-    <button class="grow" id="aoCancel">取消</button></div>`;
-  $("aoCancel").onclick = () => form.classList.add("hidden");
-  $("aoSave").onclick = async () => {
-    const item = {kind, category:$("aoCat").value.trim(), name:$("aoName").value.trim(),
-      unit:$("aoUnit").value.trim(), base_price:Number($("aoPrice").value)||0,
-      markup:1, price:Number($("aoPrice").value)||0, sort_order:9999};
-    if(!item.category || !item.name){ toast("分類與名稱不可空白"); return; }
-    const {data, error} = await sb.from("price_items").insert(item).select().single();
-    if(error){ toast("新增失敗（需管理員權限）：" + error.message); return; }
-    catalog[kind].push(data); pickItem(kind, index, data); closeDropdown();
-  };
+function feeItem(mark, name, amount, amtKey, noteHtml, noteText){
+  const e = !preview;
+  return {kind: "detail", rows: 1,
+    html: `<tr><td class="center">${fitTextHtml(mark, 0, {align: "center", edit: e})}</td>
+      <td>${fitTextHtml(name, 1, {edit: e})}</td>
+      <td class="center">${fitTextHtml("式", 2, {align: "center", edit: e})}</td>
+      <td class="center">${fitTextHtml("1", 3, {align: "center", edit: e})}</td>
+      <td class="num">${fitTextHtml(fmt(amount), 4, {align: "right", edit: e, amt: amtKey})}</td>
+      <td class="num">${fitTextHtml(fmt(amount), 5, {align: "right", edit: e, amt: amtKey})}</td>
+      <td class="rate-note">${noteHtml}</td>${opTd()}</tr>`,
+    cells: [[{text: mark, align: "center"}, {text: name}, {text: "式", align: "center"},
+             {text: "1", align: "center"}, {text: fmt(amount), align: "right"},
+             {text: fmt(amount), align: "right"}, {text: noteText || ""}]]};
 }
-/* ---------- Modal ---------- */
-function openModal(html){ $("modalCard").innerHTML = html; $("modal").classList.remove("hidden"); }
-function closeModal(){ $("modal").classList.add("hidden"); }
-$("modal").addEventListener("click", (e)=>{ if(e.target===$("modal")) closeModal(); });
-
-/* ---------- 選設備 ---------- */
-$("pickEquipmentBtn").onclick = () => {
-  openModal(`<h3>選設備</h3>
-    <input id="peSearch" placeholder="搜尋設備（輥／轆皆可）" style="width:100%">
-    <div id="peList" style="max-height:40vh;overflow-y:auto;margin:.6em 0"></div>
-    <label>工作類型<select id="peWork">
-      <option>新增安裝</option><option>更換</option><option>拆除</option><option>維修拆裝</option>
-    </select></label>
-    <p class="muted" id="peChosen">尚未選擇</p>
-    <div class="row gap"><button class="primary grow" id="peApply">套用並帶工程名稱</button>
-    <button class="grow" id="peAddRow">套用＋加拆裝工資列</button>
-    <button id="peCancel">取消</button></div>`);
-  let chosen = null;
-  const renderList = () => {
-    const kw = $("peSearch").value.trim();
-    const hits = equipment.filter(e => !kw || e.name.includes(kw) ||
-      (e.aliases||[]).some(a=>a.includes(kw))).slice(0,100);
-    $("peList").innerHTML = hits.map(e =>
-      `<div class="dd-item" data-eid="${e.id}"><span>${esc(e.name)}</span>
-       <span class="muted small">${esc(e.area)}</span></div>`).join("");
-    $("peList").querySelectorAll("[data-eid]").forEach(el => el.onclick = () => {
-      chosen = equipment.find(e=>e.id===Number(el.dataset.eid));
-      $("peChosen").textContent = `已選：${chosen.name}（${chosen.area}）`; });
-  };
-  $("peSearch").oninput = renderList; renderList();
-  $("peCancel").onclick = closeModal;
-  const apply = (addRow) => {
-    if(!chosen){ toast("請先選設備"); return; }
-    const work = $("peWork").value;
-    draft.equipment = {id:chosen.id, name:chosen.name, area:chosen.area};
-    draft.workType = work;
-    const suffix = {"新增安裝":"安裝工程","更換":"更換工程","拆除":"拆除工程",
-                    "維修拆裝":"維修拆裝工程"}[work];
-    draft.header.projectName = chosen.name + suffix;
-    if(addRow){
-      const map = {"新增安裝":"設備安裝","更換":"設備更換","拆除":"設備拆除",
-                   "維修拆裝":"設備拆裝"};
-      const base = catalog.labor.find(x=>x.category==="設備拆裝" && x.name===map[work]);
-      draft.laborRows.push({name:chosen.name+work.replace("新增",""), unit:base?base.unit:"台",
-        price:base?Number(base.price):0, qty:1, remark:"設備本體廠內提供", category:"設備拆裝"});
+function rateInputHtml(key, label){
+  return `<span class="rate-wrap"><span class="rate-inline"><input
+    class="field num-input" data-rate="${key}" data-cell="rate:${key}"
+    aria-label="${esc(label)}費率（百分比）" type="number" min="0" step="any"
+    value="${esc(ratePct(key))}">%</span></span>`;
+}
+function subtotalItem(amount, key){
+  const e = !preview;
+  return {kind: "total", rows: 1,
+    html: `<tr><td></td><td>${fitTextHtml(`小計:${fmt(amount)}`, 1, {edit: e, subtotal: key})}</td>
+      <td></td><td></td><td></td><td></td><td></td>${opTd()}</tr>`,
+    cells: [[{text: ""}, {text: `小計:${fmt(amount)}`}]]};
+}
+function belowBlankItem(c){
+  const e = !preview;
+  return {kind: "total", rows: 1,
+    html: `<tr><td></td>
+      <td class="center">${fitTextHtml("以下空白", 1, {align: "center", letterSpacing: 9, edit: e})}</td>
+      <td></td><td></td>
+      <td class="num">${fitTextHtml("總計", 4, {align: "right", edit: e})}</td>
+      <td class="num">${fitTextHtml(fmt(c.total), 5, {align: "right", edit: e, amt: "total"})}</td>
+      <td>${fitTextHtml("一+二+三+四", 6, {edit: e})}</td>${opTd()}</tr>`,
+    cells: [[{text: ""}, {text: "以下空白", align: "center", letterSpacing: 9}, {text: ""},
+             {text: ""}, {text: "總計", align: "right"}, {text: fmt(c.total), align: "right"},
+             {text: "一+二+三+四"}]]};
+}
+function buildItems(){
+  const c = calc();
+  const e = !preview;
+  const miscLaborItem = (() => {
+    const amt = c.miscLaborAmount;
+    const slash = amt === 0;
+    let mid;
+    if(preview){
+      mid = `<td class="num${slash ? " slash" : ""}">${fitTextHtml(slash ? "" : fmt(amt), 4, {align: "right", amt: "miscLabor"})}</td>
+             <td class="num${slash ? " slash" : ""}">${fitTextHtml(slash ? "" : fmt(amt), 5, {align: "right", amt: "miscLabor"})}</td>`;
+    } else {
+      const fit = fitFor(String(draft.miscLabor ?? ""), 4, {edit: true, extraPad: 8, noWrap: true});
+      mid = `<td><input class="field fit-text num-input" style="${fitStyle(fit)}"
+              data-misclabor="1" data-cell="miscLabor" aria-label="零星工程單價"
+              type="number" min="0" step="any" placeholder="金額"
+              value="${esc(draft.miscLabor ?? "")}"></td>
+             <td class="num">${fitTextHtml(amt ? fmt(amt) : "", 5, {align: "right", edit: true, amt: "miscLabor"})}</td>`;
     }
-    closeModal(); renderAll(); queueSave();
-  };
-  $("peApply").onclick = () => apply(false);
-  $("peAddRow").onclick = () => apply(true);
-};
-function addRow(kind){
-  (kind==="material"?draft.materialRows:draft.laborRows).push(blankRow());
-  renderTable(kind); renderTotals(); queueSave();
+    return {kind: "detail", rows: 1,
+      html: `<tr><td></td><td>${fitTextHtml("零星工程", 1, {edit: e})}</td>
+        <td class="center">${fitTextHtml("式", 2, {align: "center", edit: e})}</td>
+        <td class="center">${fitTextHtml("1", 3, {align: "center", edit: e})}</td>
+        ${mid}<td></td>${opTd()}</tr>`,
+      cells: [[{text: ""}, {text: "零星工程"}, {text: "式", align: "center"},
+               {text: "1", align: "center"},
+               {text: slash ? "" : fmt(amt), align: "right", slash},
+               {text: slash ? "" : fmt(amt), align: "right", slash}, {text: ""}]]};
+  })();
+  const noteItem = {kind: "note", rows: 3,
+    html: NOTE_LINES.map((line, i) => `<tr>
+      <td colspan="2" class="note-grey${i > 0 ? " note-no-top" : ""}${i < 2 ? " note-no-bottom" : ""}">${
+        fitTextHtml(line, 0, {colSpan: 2, edit: e})}</td>
+      <td></td><td></td><td></td><td></td><td></td>${opTd()}</tr>`).join(""),
+    cells: NOTE_LINES.map((line, i) => [{text: line, colSpan: 2, grey: true,
+      noTopBorder: i > 0, noBottomBorder: i < 2}])};
+  const safetyNoteItem = {kind: "note", rows: 1,
+    html: `<tr><td></td><td>${fitTextHtml("（含工安人員、環安衛生設施環境清理）", 1, {edit: e})}</td>
+      <td></td><td></td><td></td><td></td><td></td>${opTd()}</tr>`,
+    cells: [[{text: ""}, {text: "（含工安人員、環安衛生設施環境清理）"}]]};
+  const detailItems = [
+    sectionItem("壹", "配管及配電工程:"),
+    sectionItem("一", "發包材料:"),
+    ...draft.materialRows.map((r, i) => detailRowItem("material", r, i)),
+    feeItem(String(draft.materialRows.length + 1), "零星材料", c.misc, "misc",
+      preview ? fitTextHtml("", 6) : `<span class="rate-wrap">明細合計×${rateInputHtml("misc", "零星材料")}</span>`, ""),
+    subtotalItem(c.material, "material"),
+    sectionItem("二", "發包工資;"),
+    ...draft.laborRows.map((r, i) => detailRowItem("labor", r, i)),
+    noteItem,
+    miscLaborItem,
+    subtotalItem(c.labor, "labor"),
+    sectionItem("三", "職業安全衛生費"),
+    safetyNoteItem,
+    feeItem("1", "環安衛費用", c.safety, "safety",
+      preview ? fitTextHtml(`${ratePct("safety")}%`, 6) : rateInputHtml("safety", "環安衛"),
+      `${ratePct("safety")}%`),
+    feeItem("四", "管理利潤/工程保險", c.management, "management",
+      preview ? fitTextHtml(`${ratePct("management")}%`, 6) : rateInputHtml("management", "管理利潤/工程保險"),
+      `${ratePct("management")}%`),
+    belowBlankItem(c),
+  ];
+  const summaryItems = [
+    sectionItem("壹", "配管及配電工程:"),
+    feeItem("一", "發包材料:", c.material, "material", fitTextHtml("", 6, {edit: e}), ""),
+    feeItem("二", "發包工資;", c.labor, "labor", fitTextHtml("", 6, {edit: e}), ""),
+    feeItem("三", "職業安全衛生費", c.safety, "safety",
+      fitTextHtml(`${ratePct("safety")}%`, 6, {edit: e}), `${ratePct("safety")}%`),
+    feeItem("四", "管理利潤/工程保險", c.management, "management",
+      fitTextHtml(`${ratePct("management")}%`, 6, {edit: e}), `${ratePct("management")}%`),
+    belowBlankItem(c),
+  ];
+  return {summaryItems, detailItems, calc: c};
+}
+/* 分頁：每頁內容 27 列；區段不落頁尾、小計不孤單、說明三格不拆頁 */
+function paginate(items){
+  const result = [];
+  let current = [], used = 0;
+  for(const it of items){
+    const sectionAtBottom = it.kind === "section" && used > 0 &&
+      used + it.rows === PAGE_CONTENT_ROWS;
+    if(current.length > 0 && (used + it.rows > PAGE_CONTENT_ROWS || sectionAtBottom)){
+      if(it.kind === "total" && used + it.rows > PAGE_CONTENT_ROWS && current.length > 1){
+        const last = current[current.length - 1];
+        if(last && last.kind === "detail" && last.rows === 1){
+          current = current.slice(0, -1);
+          result.push(current);
+          current = [last];
+          used = last.rows;
+        } else { result.push(current); current = []; used = 0; }
+      } else { result.push(current); current = []; used = 0; }
+    }
+    current.push(it);
+    used += it.rows;
+  }
+  if(current.length > 0 || result.length === 0) result.push(current);
+  return result;
+}
+function buildPages(){
+  const {summaryItems, detailItems} = buildItems();
+  return [summaryItems, ...paginate(detailItems)];
+}
 
+/* ---------- 估價單頁渲染 ---------- */
+function colGroupHtml(){
+  const widths = preview ? COL_PCT : EDIT_COL_PCT;
+  return `<colgroup>${widths.map((w) => `<col style="width:${w}%">`).join("")}${
+    preview ? "" : `<col class="no-print" style="width:${OPS_COL_PX}px">`}</colgroup>`;
+}
+const fmtDate = (s) => String(s || "").split("-").join("/");
+function headerFieldHtml(label, key, suffix, opts){
+  opts = opts || {};
+  const aria = label.replace(/[:：]$/, "") + suffix;
+  if(preview){
+    const raw = draft.header[key] || "";
+    return `<div class="header-underline${opts.blue ? " tel-blue" : ""}">
+      <span>${esc(label)}</span>
+      <span class="static-val">${esc(opts.type === "date" ? fmtDate(raw) : raw)}</span></div>`;
+  }
+  return `<label class="header-underline${opts.blue ? " tel-blue" : ""}">
+    <span>${esc(label)}</span>
+    <input class="field" data-header="${key}" data-cell="header:${key}"
+      aria-label="${esc(aria)}" type="${opts.type || "text"}"
+      value="${esc(draft.header[key] || "")}"></label>`;
+}
+function footerFieldHtml(label, key, suffix){
+  const aria = label.replace(/[:：]$/, "") + suffix;
+  if(preview){
+    return `<div class="foot-field"><span>${esc(label)}</span>
+      <span class="static-val">${esc(draft.footer[key] || "")}</span></div>`;
+  }
+  return `<label class="foot-field"><span>${esc(label)}</span>
+    <input class="field" data-footer="${key}" data-cell="footer:${key}"
+      aria-label="${esc(aria)}" value="${esc(draft.footer[key] || "")}"></label>`;
+}
+function pageHtml(pageItems, pageIdx, totalPages){
+  const suffix = pageIdx === 0 ? "" : `（第 ${pageIdx + 1} 頁）`;
+  const usedRows = pageItems.reduce((s, it) => s + it.rows, 0);
+  const blankCount = Math.max(0, PAGE_CONTENT_ROWS - usedRows);
+  const company = preview
+    ? `<div class="company-static">${esc(draft.header.company)}</div>
+       <div class="plant-static">${esc(draft.header.plant)}</div>`
+    : `<input class="field company-input" style="font-size:26px;letter-spacing:2px"
+         data-header="company" data-cell="header:company"
+         aria-label="公司或廠名${esc(suffix)}" value="${esc(draft.header.company)}">
+       <input class="field plant-input" style="font-size:24px;letter-spacing:2px"
+         data-header="plant" data-cell="header:plant"
+         aria-label="廠名${esc(suffix)}" value="${esc(draft.header.plant)}">`;
+  return `<div class="sheet page-sheet" style="zoom:${sheetScale}"
+    aria-label="估價單第 ${pageIdx + 1} 頁，共 ${totalPages} 頁${pageIdx === 0 ? "（彙總頁）" : "（明細頁）"}">
+    <div class="page-head">
+      <div class="company-row">
+        <img src="${window.LOGO_DATA_URI}" alt="" aria-hidden="true" width="46" height="46">
+        ${company}
+      </div>
+      <div class="title-row"><h1>工程估價單</h1>
+        <span class="pageno">第 ${pageIdx + 1} 頁 / 共 ${totalPages} 頁</span></div>
+      <div class="head-grid">
+        <div class="head-cell">${headerFieldHtml("發包單號:", "estimateNo", suffix)}</div>
+        <div class="head-cell">${headerFieldHtml("設計:", "designer", suffix)}</div>
+        <div class="head-cell">${headerFieldHtml("預計開工日:", "startDate", suffix, {type: "date"})}</div>
+        <div class="head-cell">${headerFieldHtml("工程名稱:", "projectName", suffix)}</div>
+        <div class="head-cell"></div>
+        <div class="head-cell">${headerFieldHtml("預計完工日:", "finishDate", suffix, {type: "date"})}</div>
+        <div class="head-cell">${headerFieldHtml("工程地點:", "location", suffix)}</div>
+        <div class="head-cell">${headerFieldHtml("TEL:", "phone", suffix, {blue: true})}</div>
+        <div class="head-cell">${headerFieldHtml("日期:", "date", suffix, {type: "date"})}</div>
+      </div>
+    </div>
+    <table aria-label="工程估價單${pageIdx === 0 ? "彙總" : "明細"}第 ${pageIdx + 1} 頁">
+      ${colGroupHtml()}
+      <thead><tr>${["項目", "名稱", "單位", "數量", "單價", "總價", "備註"]
+        .map((t, i) => `<th>${fitTextHtml(t, i, {align: "center", edit: !preview})}</th>`).join("")}${
+        preview ? "" : `<th class="no-print">操作</th>`}</tr></thead>
+      <tbody>
+        ${pageItems.map((it) => it.html).join("")}
+        ${Array.from({length: blankCount}, () =>
+          `<tr aria-hidden="true"><td></td><td></td><td></td><td></td><td></td><td></td><td></td>${opTd()}</tr>`).join("")}
+      </tbody>
+    </table>
+    <div class="page-foot">
+      <table aria-label="總價列">${colGroupHtml()}<tbody><tr>
+        <td colspan="4">${fitTextHtml("總價 新台幣 百 拾 萬 千 百 拾 元正NT$", 0,
+          {colSpan: 4, edit: !preview})}</td>
+        <td></td><td></td><td></td>${opTd()}
+      </tr></tbody></table>
+      <div class="leading-7">
+        ${footerFieldHtml("付款辦法:", "paymentTerms", suffix)}
+        <div class="foot-grid">
+          ${footerFieldHtml("廠商報價:", "vendorQuote", suffix)}
+          ${footerFieldHtml("負責人:", "responsible", suffix)}
+          ${footerFieldHtml("地址:", "address", suffix)}
+          ${footerFieldHtml("電話:", "footerPhone", suffix)}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+function priceModeCounts(){
+  let matched = 0, unmatched = 0;
+  for(const [kind, rows] of [["material", draft.materialRows], ["labor", draft.laborRows]])
+    for(const r of rows){
+      if(!r.name || r.origPrice === undefined) continue;
+      if(catalogMatch(kind, r.name, r.unit)) matched++; else unmatched++;
+    }
+  return {matched, unmatched};
+}
+function renderToolbar(){
+  const bar = $("toolbarActions");
+  let html = "";
+  if(!preview){
+    html += `<button type="button" class="btn-secondary minw-import" id="importBtn"
+      ${importBusy ? "disabled" : ""}>${importBusy ? "解析檔案中…" : "載入本機檔案"}</button>`;
+  }
+  if(view === "estimate"){
+    if(preview){
+      html += `<button type="button" class="btn-secondary-text" id="backEditBtn">返回編輯</button>
+        <button type="button" class="btn-accent-outline push-right" id="printBtn">列印</button>
+        <button type="button" class="btn-accent minw-pdf" id="downloadPdfBtn"
+          ${pdfBusy ? "disabled" : ""}>${pdfBusy ? "產生 PDF 中…" : "下載 PDF"}</button>
+        <button type="button" class="btn-accent-outline minw-excel" id="downloadExcelBtn"
+          style="padding-inline:20px" ${excelBusy ? "disabled" : ""}>${
+          excelBusy ? "產生 Excel 中…" : "下載 Excel"}</button>`;
+    } else {
+      html += `<button type="button" class="btn-danger-outline" id="clearBtn">清空重填</button>
+        ${isAdmin() ? `<button type="button" class="btn-secondary" id="defaultsBtn">預帶文字</button>` : ""}
+        <button type="button" class="btn-accent-outline push-right" id="previewBtn">列印預覽</button>
+        <button type="button" class="btn-accent-outline minw-excel" id="excelBtn"
+          ${excelBusy ? "disabled" : ""}>${excelBusy ? "產生 Excel 中…" : "下載 Excel"}</button>
+        <button type="button" class="btn-accent" id="printPdfBtn">列印 / 存 PDF</button>`;
+    }
+  }
+  bar.innerHTML = html;
+  const on = (id, fn) => { const el = $(id); if(el) el.onclick = fn; };
+  on("importBtn", () => $("importFile").click());
+  on("clearBtn", () => askConfirm("清空重填",
+    "確定要清空整張估價單嗎？表頭、明細、費率與頁尾都會回到空白（單價資料庫不受影響）。",
+    "確定清空", () => {
+      draft = defaultDraft();
+      preview = false; printNotice = "";
+      renderAll();
+      setSaveStatus("已清空");
+      saveDraft().then(() => {
+        if(saveStatusText === "草稿已自動保存") setSaveStatus("已清空");
+      }).catch(() => setSaveStatus("清空保存失敗，請再試一次"));
+    }));
+  on("defaultsBtn", openDefaultsEditor);
+  on("previewBtn", () => openPrintPreview(false));
+  on("printPdfBtn", () => openPrintPreview(true));
+  on("excelBtn", downloadExcel);
+  on("backEditBtn", () => { preview = false; printNotice = ""; renderAll(); });
+  on("printBtn", () => {
+    try{ window.print(); } catch(e){ /* 擋下列印時改用下載 PDF */ }
+    printNotice = "已送出列印指令；若列印對話框沒有出現，請按「下載 PDF」取得檔案後再列印。";
+    renderEstimate();
+  });
+  on("downloadPdfBtn", downloadPdf);
+  on("downloadExcelBtn", downloadExcel);
+  /* 單價切換列 */
+  const pm = $("priceModeBar");
+  if(view === "estimate" && !preview && draft.importedFrom){
+    const {matched, unmatched} = priceModeCounts();
+    pm.classList.remove("hidden");
+    pm.innerHTML = `<span class="pm-title">已載入本機檔案「${esc(draft.importedFrom)}」</span>
+      <div class="segmented px16" role="group" aria-label="單價來源切換">
+        <button type="button" data-pricemode="original" aria-pressed="${draft.priceMode !== "database"}"
+          class="${draft.priceMode !== "database" ? "active" : ""}">原檔單價</button>
+        <button type="button" data-pricemode="database" aria-pressed="${draft.priceMode === "database"}"
+          class="${draft.priceMode === "database" ? "active" : ""}">使用資料庫單價</button>
+      </div>
+      <span class="pm-note" role="status">${draft.priceMode === "database"
+        ? `目前使用資料庫單價：${matched} 列已改為資料庫現價，${unmatched} 列資料庫無此項維持原檔單價（列上標示「無此項」）。`
+        : `目前保留原檔單價；資料庫對應 ${matched} 列、無此項 ${unmatched} 列，切換後對應列改用資料庫現價。`}</span>`;
+    pm.querySelectorAll("[data-pricemode]").forEach((b) =>
+      b.onclick = () => switchPriceMode(b.dataset.pricemode));
+  } else {
+    pm.classList.add("hidden");
+    pm.innerHTML = "";
+  }
+}
+function renderEquipBar(){
+  const bar = $("equipBar");
+  if(preview){ bar.innerHTML = ""; return; }
+  const sel = draft.equipment;
+  if(sel){
+    const name = sel.name.replaceAll("輥", "轆");
+    const suffix = WORK_TYPE_MAP[draft.workType]?.rowSuffix || "";
+    bar.innerHTML = `<div class="equip-bar" aria-label="選設備">
+      <span class="equip-text selected">已選設備：<strong>${esc(sel.area)} ＞ ${esc(sel.system || "")} ＞ ${esc(name)}</strong>・${esc(draft.workType)}<span class="dim">（設備本體廠內提供，不列採購價）</span></span>
+      <button type="button" class="btn-accent small" id="addEquipRowBtn">加入「${esc(name)}${esc(suffix)}」工資列</button>
+      <button type="button" class="btn-accent-outline" id="reselectEquipBtn">重新選設備</button>
+      <button type="button" class="btn-secondary" id="clearEquipBtn" aria-label="清除選定設備">清除</button>
+    </div>`;
+    $("addEquipRowBtn").onclick = addEquipmentLaborRow;
+    $("reselectEquipBtn").onclick = openEquipmentPicker;
+    $("clearEquipBtn").onclick = () => {
+      draft.equipment = null; draft.workType = "";
+      renderEstimate(); queueSave();
+    };
+  } else {
+    bar.innerHTML = `<div class="equip-bar" aria-label="選設備">
+      <span class="equip-text">機械工程估價：先選設備＋工作類型（新增安裝／更換／拆除／維修拆裝），工程名稱自動帶入；設備本體廠內提供，不列採購價。</span>
+      <button type="button" class="btn-accent" id="pickEquipBtn">選設備</button>
+    </div>`;
+    $("pickEquipBtn").onclick = openEquipmentPicker;
+  }
+}
+function renderInfoBar(pagesCount){
+  $("infoBar").innerHTML = `<div class="info-bar">
+    <span class="page-info">第 1 頁彙總＋明細 ${pagesCount - 1} 頁・共 ${pagesCount} 頁（每頁 37 列，Letter 直式）</span>
+    <div class="segmented" role="group" aria-label="紙面顯示大小">
+      <button type="button" data-zoom="fit" aria-pressed="${sheetZoom === "fit"}"
+        class="${sheetZoom === "fit" ? "active" : ""}">符合寬度</button>
+      <button type="button" data-zoom="large" aria-pressed="${sheetZoom === "large"}"
+        class="${sheetZoom === "large" ? "active" : ""}">放大編輯</button>
+    </div>
+    ${preview ? "" : `<button type="button" class="btn-secondary" id="helpBtn"
+      aria-expanded="${showHelp}">說明 ${showHelp ? "▲" : "▼"}</button>`}
+  </div>`;
+  $("infoBar").querySelectorAll("[data-zoom]").forEach((b) => b.onclick = () => {
+    sheetZoom = b.dataset.zoom;
+    applyZoom();
+    renderInfoBar(buildPages().length);
+  });
+  const helpBtn = $("helpBtn");
+  if(helpBtn) helpBtn.onclick = () => { showHelp = !showHelp; renderEstimate(); };
+  $("helpPanel").innerHTML = (!preview && showHelp)
+    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註與頁首頁尾欄位；零星工程金額可直接填在單價欄。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型帶入工程名稱，並一鍵加入拆裝工資列（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
+    : "";
+  const notice = $("previewNotice");
+  if(preview){
+    notice.classList.remove("hidden");
+    notice.textContent = printNotice ||
+      "列印預覽（Letter 直式、每頁 37 列）：工具列與編輯按鈕不會印出。確認無誤後按「列印」、「下載 PDF」或「下載 Excel」，按「返回編輯」可繼續修改，草稿不會遺失。";
+  } else notice.classList.add("hidden");
+}
+function applyZoom(){
+  const wrap = $("sheetWrap");
+  const avail = wrap ? wrap.clientWidth : 880;
+  const fitScale = Math.min(1, avail / 880);
+  sheetScale = sheetZoom === "large"
+    ? Math.min(1, Math.max(fitScale, 0.85)) : fitScale;
+  document.querySelectorAll(".page-sheet").forEach((el) => {
+    el.style.zoom = sheetScale;
+  });
+}
+function renderEstimate(){
+  document.body.classList.toggle("print-preview", preview);
+  renderToolbar();
+  renderEquipBar();
+  const pages = buildPages();
+  renderInfoBar(pages.length);
+  $("sheets").innerHTML = pages.map((items, i) => pageHtml(items, i, pages.length)).join("");
+  $("floatingBtns").classList.toggle("hidden", preview || view !== "estimate");
+  applyZoom();
+}
+function openPrintPreview(withPrint){
+  preview = true;
+  printNotice = withPrint
+    ? "已開啟列印預覽（Letter 直式、每頁 37 列）。若列印對話框沒有出現，請按上方「下載 PDF」，或使用瀏覽器的列印功能。"
+    : "";
+  view = "estimate";
+  syncTabs();
+  renderAll();
+  window.scrollTo(0, 0);
+  if(withPrint){
+    setTimeout(() => { try{ window.print(); } catch(e){} }, 450);
+  }
+}
+/* 金額就地更新（輸入數量/費率/零星工程時不重繪整頁、不失焦） */
+function updateAmounts(){
+  const c = calc();
+  const values = {misc: c.misc, material: c.material, labor: c.labor,
+                  safety: c.safety, management: c.management, total: c.total,
+                  miscLabor: c.miscLaborAmount};
+  document.querySelectorAll("[data-amt]").forEach((el) => {
+    const v = values[el.dataset.amt];
+    if(v === undefined) return;
+    const text = (el.dataset.amt === "miscLabor" && !preview && v === 0)
+      ? "" : fmt(v);
+    el.innerHTML = `<span class="fit-line">${esc(text)}</span>`;
+  });
+  document.querySelectorAll("[data-subtotal]").forEach((el) => {
+    const v = el.dataset.subtotal === "material" ? c.material : c.labor;
+    el.innerHTML = `<span class="fit-line">小計:${fmt(v)}</span>`;
+  });
+}
+function updateRowTotalCell(kind, index){
+  const row = (kind === "material" ? draft.materialRows : draft.laborRows)[index];
+  const cell = document.querySelector(`[data-rowtotal="${kind}:${index}"]`);
+  if(!cell || !row) return;
+  const total = rowTotal(row);
+  const fit = fitFor(total ? fmt(total) : "", 5, {align: "right", edit: true, noWrap: true});
+  cell.innerHTML = `<span class="fit-text" style="display:block;${fitStyle(fit)};text-align:right">` +
+    fit.lines.map((l) => `<span class="fit-line">${esc(l)}</span>`).join("") + `</span>`;
+}
+
+/* ---------- 紙面輸入事件（委派） ---------- */
+function applyCellValue(desc, value){
+  const parts = desc.split(":");
+  if(parts[0] === "header"){
+    draft.header[parts[1]] = value;
+    document.querySelectorAll(`[data-header="${parts[1]}"]`).forEach((el) => {
+      if(el.value !== value) el.value = value;
+    });
+  } else if(parts[0] === "footer"){
+    draft.footer[parts[1]] = value;
+    document.querySelectorAll(`[data-footer="${parts[1]}"]`).forEach((el) => {
+      if(el.value !== value) el.value = value;
+    });
+  } else if(parts[0] === "qty" || parts[0] === "remark"){
+    const kind = parts[1], index = Number(parts[2]);
+    if(parts[0] === "qty" && value.startsWith("-")) return;
+    const row = (kind === "material" ? draft.materialRows : draft.laborRows)[index];
+    if(!row) return;
+    row[parts[0] === "qty" ? "qty" : "remark"] = value;
+    document.querySelectorAll(`[data-${parts[0]}="${kind}:${index}"]`).forEach((el) => {
+      if(el.value !== value) el.value = value;
+    });
+    if(parts[0] === "qty"){ updateRowTotalCell(kind, index); updateAmounts(); }
+  } else if(parts[0] === "rate"){
+    if(value.startsWith("-")) return;
+    draft.rates[parts[1]] = (Number(value) || 0) / 100;
+    document.querySelectorAll(`[data-rate="${parts[1]}"]`).forEach((el) => {
+      if(el.value !== value) el.value = value;
+    });
+    updateAmounts();
+  } else if(parts[0] === "miscLabor"){
+    if(value.startsWith("-")) return;
+    draft.miscLabor = value;
+    document.querySelectorAll("[data-misclabor]").forEach((el) => {
+      if(el.value !== value) el.value = value;
+    });
+    updateAmounts();
+  }
+  queueSave();
+}
+function cellEditorConfig(desc){
+  const parts = desc.split(":");
+  const headerLabels = {company: "公司或廠名", plant: "廠名", estimateNo: "發包單號",
+    designer: "設計", startDate: "預計開工日", projectName: "工程名稱",
+    finishDate: "預計完工日", location: "工程地點", phone: "TEL", date: "日期"};
+  const footerLabels = {paymentTerms: "付款辦法", vendorQuote: "廠商報價",
+    responsible: "負責人", address: "地址", footerPhone: "電話"};
+  const rateLabels = {misc: "零星材料", safety: "環安衛", management: "管理利潤/工程保險"};
+  if(parts[0] === "header"){
+    const key = parts[1];
+    return {label: headerLabels[key] || key, value: draft.header[key] || "",
+      type: ["startDate", "finishDate", "date"].includes(key) ? "date" : "text",
+      onChange: (v) => applyCellValue(desc, v)};
+  }
+  if(parts[0] === "footer"){
+    return {label: footerLabels[parts[1]] || parts[1],
+      value: draft.footer[parts[1]] || "", type: "text",
+      onChange: (v) => applyCellValue(desc, v)};
+  }
+  if(parts[0] === "qty" || parts[0] === "remark"){
+    const kind = parts[1], index = Number(parts[2]);
+    const row = (kind === "material" ? draft.materialRows : draft.laborRows)[index];
+    const label = `${kind === "material" ? "材料" : "工資"}第 ${index + 1} 列${
+      parts[0] === "qty" ? "數量" : "備註"}`;
+    return {label, value: String(row?.[parts[0] === "qty" ? "qty" : "remark"] ?? ""),
+      type: parts[0] === "qty" ? "number" : "text",
+      multiline: parts[0] === "remark",
+      hint: parts[0] === "qty"
+        ? (row?.name ? `${row.name}（單位 ${row.unit || "—"}）` : "尚未選取項目")
+        : (row?.name || undefined),
+      onChange: (v) => applyCellValue(desc, v)};
+  }
+  if(parts[0] === "rate"){
+    return {label: `${rateLabels[parts[1]]}費率（百分比）`,
+      value: ratePct(parts[1]), type: "number", hint: "單位：%",
+      onChange: (v) => applyCellValue(desc, v)};
+  }
+  if(parts[0] === "miscLabor"){
+    return {label: "零星工程單價", value: String(draft.miscLabor ?? ""),
+      type: "number", hint: "零星工程金額（元）",
+      onChange: (v) => applyCellValue(desc, v)};
+  }
+  return null;
+}
+$("sheets").addEventListener("input", (e) => {
+  const el = e.target.closest("[data-cell]");
+  if(!el) return;
+  applyCellValue(el.dataset.cell, el.value);
+  /* 數量/備註字級即時重算 */
+  const desc = el.dataset.cell;
+  if(desc.startsWith("qty:")){
+    const fit = fitFor(el.value, 3, {edit: true, extraPad: 8, noWrap: true});
+    el.style.setProperty("--fit-font", fit.fontSize + "px");
+    el.style.setProperty("--fit-line", fit.lineHeight + "px");
+  } else if(desc.startsWith("remark:")){
+    const fit = fitFor(el.value, 6, {edit: true, extraPad: 8});
+    el.style.setProperty("--fit-font", fit.fontSize + "px");
+    el.style.setProperty("--fit-line", fit.lineHeight + "px");
+  }
+});
+$("sheets").addEventListener("pointerdown", (e) => {
+  const el = e.target.closest("[data-cell]");
+  if(!el || !compactEdit()) return;
+  const config = cellEditorConfig(el.dataset.cell);
+  if(!config) return;
+  e.preventDefault();
+  el.blur();
+  openCellEditor(config);
+});
+$("sheets").addEventListener("click", (e) => {
+  const pick = e.target.closest("[data-pick]");
+  if(pick){
+    const [kind, index] = pick.dataset.pick.split(":");
+    toggleDropdown(kind, Number(index), pick);
+    return;
+  }
+  const copy = e.target.closest("[data-copy]");
+  if(copy){
+    const [kind, index] = copy.dataset.copy.split(":");
+    const arr = kind === "material" ? draft.materialRows : draft.laborRows;
+    arr.splice(Number(index) + 1, 0, {...arr[Number(index)]});
+    renderEstimate(); queueSave();
+    return;
+  }
+  const del = e.target.closest("[data-del]");
+  if(del){
+    const [kind, index] = del.dataset.del.split(":");
+    const arr = kind === "material" ? draft.materialRows : draft.laborRows;
+    arr.splice(Number(index), 1);
+    renderEstimate(); queueSave();
+  }
+});
+function addRow(kind){
+  const arr = kind === "material" ? draft.materialRows : draft.laborRows;
+  arr.push(blankRow());
+  renderEstimate();
+  queueSave();
+  const index = arr.length - 1;
+  requestAnimationFrame(() => {
+    const el = document.querySelector(`[data-pick="${kind}:${index}"]`);
+    if(el){
+      el.scrollIntoView({behavior: "smooth", block: "center"});
+      el.focus({preventScroll: true});
+    }
+  });
 }
 $("addMaterialBtn").onclick = () => addRow("material");
 $("addLaborBtn").onclick = () => addRow("labor");
-$("zoomBtn").onclick = () => {
-  const on=document.body.classList.toggle("zoom-edit");
-  $("zoomBtn").textContent = on ? "符合寬度" : "放大編輯";
-  $("zoomBtn").setAttribute("aria-pressed", on);
-};
-$("clearBtn").onclick = () => {
-  openModal(`<h3>清空重填</h3><p>確定清空目前估價單草稿？此動作無法復原。</p>
-    <div class="row gap"><button class="danger grow" id="clearYes">確定清空</button>
-    <button class="grow" id="clearNo">取消</button></div>`);
-  $("clearNo").onclick = closeModal;
-  $("clearYes").onclick = () => { draft = defaultDraft(); closeModal(); renderAll(); queueSave(); };
-};
-
-/* ---------- Tabs ---------- */
-$("tabs").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-tab]"); if(!btn) return;
-  document.querySelectorAll("#tabs button").forEach(b=>b.classList.toggle("active", b===btn));
-  ["estimate","equipment","catalog","outputs"].forEach(t =>
-    $("tab-"+t).classList.toggle("hidden", t!==btn.dataset.tab));
-  $("addMaterialBtn").parentElement.classList.toggle("hidden", btn.dataset.tab!=="estimate");
+let resizeTimer = null;
+let lastNarrow = matchMedia("(max-width: 767px)").matches;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    applyZoom();
+    const narrow = matchMedia("(max-width: 767px)").matches;
+    if(narrow !== lastNarrow){
+      lastNarrow = narrow;
+      if(view === "catalog") renderCatalog();
+      else if(view === "outputs") drawOutputs();
+      else if(view === "equipment") renderEquipment();
+    }
+  }, 80);
 });
 
-/* ---------- 設備資料庫 ---------- */
-function renderEquipment(){
-  const areas = [...new Set(equipment.map(e=>e.area))];
-  const tags = [...new Set(equipment.flatMap(e=>e.pipeline_tags||[]))];
-  $("equipArea").innerHTML = `<option value="">全部大區</option>` +
-    areas.map(a=>`<option>${esc(a)}</option>`).join("");
-  $("equipTag").innerHTML = `<option value="">全部管線類別</option>` +
-    tags.map(t=>`<option>${esc(t)}</option>`).join("");
-  const draw = () => {
-    const kw = $("equipSearch").value.trim(), area = $("equipArea").value,
-          tag = $("equipTag").value;
-    const hits = equipment.filter(e =>
-      (!area || e.area===area) && (!tag || (e.pipeline_tags||[]).includes(tag)) &&
-      (!kw || e.name.includes(kw) || (e.aliases||[]).some(a=>a.includes(kw))));
-    $("equipCount").textContent = `共 ${equipment.length} 台，顯示 ${hits.length} 台`;
-    $("equipList").innerHTML = hits.slice(0,300).map(e => `<div class="item-card">
-      <h3>${esc(e.name)} ${e.inferred?'<span class="badge-inferred">推論，待確認</span>':""}</h3>
-      <div class="muted small">${esc(e.area)}${e.subsystem?"／"+esc(e.subsystem):""}</div>
-      ${e.plant_no?`<div>廠內編號：${esc(e.plant_no)}</div>`:""}
-      ${e.spec?`<div>規格：${esc(e.spec)}</div>`:""}
-      ${e.weight?`<div>重量：${esc(e.weight)}</div>`:""}
-      ${e.pipe_size?`<div>接管尺寸：${esc(e.pipe_size)}</div>`:""}
-      ${e.note?`<div class="muted">${esc(e.note)}</div>`:""}
-      <div>${(e.pipeline_tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>
-      ${profile.role==="admin"?`<button data-editequip="${e.id}">編輯</button>
-      <button data-delequip="${e.id}" class="danger">刪除</button>`:""}
-      </div>`).join("");
-    $("equipList").querySelectorAll("[data-editequip]").forEach(b =>
-      b.onclick = () => editEquipment(Number(b.dataset.editequip)));
-    $("equipList").querySelectorAll("[data-delequip]").forEach(b =>
-      b.onclick = async () => {
-        if(!confirm("確定刪除這台設備？")) return;
-        const {error} = await sb.from("equipment").delete().eq("id", b.dataset.delequip);
-        if(error){ toast("刪除失敗："+error.message); return; }
-        equipment = equipment.filter(e=>e.id!==Number(b.dataset.delequip)); draw();
-      });
+/* ---------- 兩層下拉選單 ---------- */
+let ddState = null;
+function toggleDropdown(kind, index, anchor){
+  if(ddState && ddState.kind === kind && ddState.index === index){
+    closeDropdown();
+    return;
+  }
+  openDropdown(kind, index, anchor);
+}
+function placeDropdown(){
+  if(!ddState) return;
+  const dd = $("dropdown");
+  const rect = ddState.anchor.getBoundingClientRect();
+  const vv = window.visualViewport;
+  const viewW = vv?.width ?? innerWidth;
+  const viewH = vv?.height ?? innerHeight;
+  const viewTop = vv?.offsetTop ?? 0;
+  const viewLeft = vv?.offsetLeft ?? 0;
+  const width = viewW < 640 ? viewW - 16 : Math.min(440, viewW * 0.86);
+  const left = viewLeft + Math.max(8, Math.min(rect.left - viewLeft, viewW - width - 8));
+  const spaceBelow = viewTop + viewH - rect.bottom - 8;
+  const spaceAbove = rect.top - viewTop - 8;
+  dd.style.width = width + "px";
+  dd.style.left = left + "px";
+  if(spaceBelow >= 320 || spaceBelow >= spaceAbove){
+    dd.style.top = (rect.bottom + 4) + "px";
+    dd.style.bottom = "auto";
+    dd.style.maxHeight = Math.min(560, Math.max(200, spaceBelow - 4)) + "px";
+  } else {
+    dd.style.top = "auto";
+    dd.style.bottom = (innerHeight - rect.top + 4) + "px";
+    dd.style.maxHeight = Math.min(560, Math.max(200, spaceAbove - 4)) + "px";
+  }
+}
+function openDropdown(kind, index, anchor){
+  ddState = {kind, index, anchor, category: null, query: "",
+             highlight: 0, shownCount: 120, adding: false, formError: ""};
+  const items = catalog[kind];
+  const cats = [...new Set(items.map((x) => x.category))];
+  const kindLabel = kind === "material" ? "材料" : "工資";
+  const dd = $("dropdown");
+  dd.innerHTML = `
+    <div class="dd-title"><span>${kindLabel}選單：共 ${fmt(items.length)} 筆・${cats.length} 分類</span>
+      <button type="button" id="ddClose" aria-label="關閉${kindLabel}選單">關閉 ✕</button></div>
+    <div class="dd-search"><input id="ddSearch" aria-label="搜尋${kindLabel}選項"
+      placeholder="搜尋${kindLabel}（跨分類）…" autocomplete="off"></div>
+    <div class="dd-body" id="ddBody"></div>
+    <div class="dd-foot" id="ddFoot"></div>`;
+  dd.classList.remove("hidden");
+  placeDropdown();
+  $("ddClose").onclick = closeDropdown;
+  const search = $("ddSearch");
+  search.oninput = () => {
+    ddState.query = search.value;
+    ddState.highlight = 0;
+    ddState.shownCount = 120;
+    renderDropdownBody();
   };
-  ["equipSearch","equipArea","equipTag"].forEach(id => $(id).oninput = draw);
+  search.onkeydown = dropdownKeydown;
+  $("ddBody").onscroll = () => {
+    const el = $("ddBody");
+    if(el.scrollTop + el.clientHeight > el.scrollHeight - 240 &&
+       ddState.shownCount < ddVisibleItems().length){
+      ddState.shownCount += 200;
+      renderDropdownBody(true);
+    }
+  };
+  renderDropdownBody();
+  renderDropdownFoot();
+  if(matchMedia("(pointer: fine)").matches) search.focus({preventScroll: true});
+}
+function closeDropdown(){
+  $("dropdown").classList.add("hidden");
+  $("dropdown").innerHTML = "";
+  ddState = null;
+}
+document.addEventListener("pointerdown", (e) => {
+  if(ddState && !$("dropdown").contains(e.target) &&
+     !e.target.closest("[data-pick]")) closeDropdown();
+});
+document.addEventListener("keydown", (e) => {
+  if(e.key === "Escape"){ closeDropdown(); closeModal(); }
+});
+addEventListener("resize", placeDropdown);
+addEventListener("scroll", placeDropdown, true);
+function ddCategories(){
+  const map = new Map();
+  for(const it of catalog[ddState.kind]){
+    if(!map.has(it.category)) map.set(it.category, []);
+    map.get(it.category).push(it);
+  }
+  return [...map.entries()].map(([name, items]) => ({name, items}));
+}
+function ddVisibleItems(){
+  const q = ddState.query.trim().toLowerCase();
+  if(q) return catalog[ddState.kind].filter((it) =>
+    it.name.toLowerCase().includes(q) || it.category.toLowerCase().includes(q));
+  if(ddState.category)
+    return ddCategories().find((c) => c.name === ddState.category)?.items ?? [];
+  return [];
+}
+function ddItemHtml(item, idx, showCategory){
+  return `<button type="button" class="dd-item${idx === ddState.highlight ? " highlight" : ""}"
+    data-dd-id="${item.id}" data-idx="${idx}" role="option"
+    aria-selected="${idx === ddState.highlight}">
+    <span>${esc(item.name)}${showCategory
+      ? `<span class="cat-note">（${esc(item.category)}）</span>` : ""}</span>
+    <span class="price-note">${esc(item.unit)}・${Number(item.price) === 0
+      ? "待定價" : fmt(item.price) + " 元"}</span></button>`;
+}
+function renderDropdownBody(keepScroll){
+  const body = $("ddBody");
+  if(!body || !ddState) return;
+  const scrollTop = body.scrollTop;
+  const q = ddState.query.trim();
+  const visible = ddVisibleItems();
+  const shown = visible.slice(0, ddState.shownCount);
+  let html = "";
+  if(q){
+    html += `<p class="dd-status" role="status">搜尋「${esc(ddState.query)}」：共 ${fmt(visible.length)} 筆（跨分類）</p>`;
+    if(visible.length === 0)
+      html += `<p class="dd-empty">查無符合項目，可用下方「＋ 新增選項」新增後選取。</p>`;
+    html += shown.map((item, idx) => ddItemHtml(item, idx, true)).join("");
+  } else {
+    html += ddCategories().map((cat) => {
+      const open = ddState.category === cat.name;
+      return `<button type="button" class="dd-cat${open ? " open" : ""}"
+          data-dd-cat="${esc(cat.name)}" aria-expanded="${open}"
+          aria-label="分類 ${esc(cat.name)}，共 ${cat.items.length} 筆">
+          <span>${open ? "▼" : "▶"} ${esc(cat.name)}</span>
+          <span class="count">${fmt(cat.items.length)} 筆</span></button>` +
+        (open ? shown.map((item, idx) => ddItemHtml(item, idx, false)).join("") : "");
+    }).join("");
+  }
+  if(visible.length > shown.length)
+    html += `<p class="dd-more" role="status">已顯示 ${fmt(shown.length)} / ${fmt(visible.length)} 筆，向下捲動繼續載入，全部項目都在選單內。</p>`;
+  body.innerHTML = html;
+  if(keepScroll) body.scrollTop = scrollTop;
+  body.querySelectorAll("[data-dd-cat]").forEach((el) => el.onclick = () => {
+    ddState.category = ddState.category === el.dataset.ddCat ? null : el.dataset.ddCat;
+    ddState.highlight = 0;
+    ddState.shownCount = 120;
+    renderDropdownBody();
+  });
+  body.querySelectorAll("[data-dd-id]").forEach((el) => {
+    el.onmouseenter = () => {
+      ddState.highlight = Number(el.dataset.idx);
+      body.querySelectorAll(".dd-item").forEach((x) =>
+        x.classList.toggle("highlight", Number(x.dataset.idx) === ddState.highlight));
+    };
+    el.onclick = () => {
+      const item = catalog[ddState.kind].find((x) => x.id === Number(el.dataset.ddId));
+      if(item){ pickItem(ddState.kind, ddState.index, item); closeDropdown(); }
+    };
+  });
+}
+function dropdownKeydown(e){
+  const visible = ddVisibleItems();
+  if(e.key === "ArrowDown"){
+    e.preventDefault();
+    if(visible.length === 0 && !ddState.query.trim()){
+      const cats = ddCategories();
+      if(cats.length){ ddState.category = cats[0].name; renderDropdownBody(); }
+    } else if(visible.length > 0){
+      const next = Math.min(ddState.highlight + 1, visible.length - 1);
+      if(next >= ddState.shownCount) ddState.shownCount = next + 60;
+      ddState.highlight = next;
+      renderDropdownBody(true);
+      document.querySelector(`#ddBody [data-idx="${next}"]`)
+        ?.scrollIntoView({block: "nearest"});
+    }
+  } else if(e.key === "ArrowUp"){
+    e.preventDefault();
+    ddState.highlight = Math.max(ddState.highlight - 1, 0);
+    renderDropdownBody(true);
+    document.querySelector(`#ddBody [data-idx="${ddState.highlight}"]`)
+      ?.scrollIntoView({block: "nearest"});
+  } else if(e.key === "Enter"){
+    const item = visible[ddState.highlight];
+    if(item){ e.preventDefault(); pickItem(ddState.kind, ddState.index, item); closeDropdown(); }
+  } else if(e.key === "Escape"){
+    closeDropdown();
+  }
+}
+function pickItem(kind, index, item){
+  const rows = kind === "material" ? draft.materialRows : draft.laborRows;
+  rows[index] = {name: item.name, unit: item.unit, price: Number(item.price),
+    qty: rows[index].qty, remark: autoRemark(kind, item), category: item.category};
+  renderEstimate();
+  queueSave();
+}
+function renderDropdownFoot(){
+  const foot = $("ddFoot");
+  if(!foot || !ddState) return;
+  const kindLabel = ddState.kind === "material" ? "材料" : "工資";
+  if(!ddState.adding){
+    foot.innerHTML = `<button type="button" class="dd-add-btn" id="ddAddBtn">＋ 新增選項（存入單價資料庫）</button>`;
+    $("ddAddBtn").onclick = () => {
+      ddState.adding = true;
+      ddState.formError = "";
+      renderDropdownFoot();
+      const cat = $("aoCat"), name = $("aoName");
+      if(cat) cat.value = ddState.category || "";
+      if(name) name.value = ddState.query.trim();
+    };
+    return;
+  }
+  const cats = ddCategories().map((c) => c.name);
+  foot.innerHTML = `<div class="dd-add-form" aria-label="新增${kindLabel}選項">
+    <p class="form-title">新增${kindLabel}選項</p>
+    <div class="dd-add-grid">
+      <label>分類<input id="aoCat" aria-label="新選項分類" list="aoCats"
+        placeholder="選現有或自填新分類">
+        <datalist id="aoCats">${cats.map((c) => `<option value="${esc(c)}">`).join("")}</datalist></label>
+      <label>名稱（必填）<input id="aoName" aria-label="新選項名稱"></label>
+      <label>單位<input id="aoUnit" aria-label="新選項單位" placeholder="如 M、PC、式、hr"></label>
+      <label>單價（必填）<input id="aoPrice" class="right" aria-label="新選項單價"
+        type="number" min="0" step="any"></label>
+    </div>
+    ${ddState.formError ? `<p class="form-error" role="alert">${esc(ddState.formError)}</p>` : ""}
+    <div class="dd-add-actions">
+      <button type="button" class="btn-accent" id="aoSave">新增並帶入本列</button>
+      <button type="button" class="btn-secondary" id="aoCancel">取消</button>
+    </div></div>`;
+  $("aoCancel").onclick = () => {
+    ddState.adding = false; ddState.formError = ""; renderDropdownFoot();
+  };
+  $("aoSave").onclick = async () => {
+    const name = $("aoName").value.trim();
+    const category = $("aoCat").value.trim() || "自訂分類";
+    const unit = $("aoUnit").value.trim() || "式";
+    const priceRaw = $("aoPrice").value;
+    const price = Number(priceRaw);
+    if(!name){ ddState.formError = "請填寫名稱。"; renderDropdownFoot(); return; }
+    if(priceRaw.trim() === "" || !Number.isFinite(price) || price < 0){
+      ddState.formError = "請填寫正確的單價（0 以上數字）。";
+      renderDropdownFoot();
+      return;
+    }
+    const rec = {kind: ddState.kind, category, name, unit,
+      base_price: Math.round(price), markup: 1, price: Math.round(price),
+      sort_order: 9999, is_manual: false};
+    const {data, error} = await sb.from("price_items").insert(rec).select().single();
+    if(error){ catalogSaveFailed(); return; }
+    catalog[ddState.kind].push(data);
+    queueCatalogSave();
+    const kind = ddState.kind, index = ddState.index;
+    pickItem(kind, index, data);
+    /* 新增後選單保持開啟、展開該分類並 highlight 新項目 */
+    openDropdown(kind, index,
+      document.querySelector(`[data-pick="${kind}:${index}"]`) || ddState?.anchor);
+    if(ddState){
+      ddState.category = category;
+      const idx = catalog[kind].filter((x) => x.category === category).length - 1;
+      ddState.shownCount = Math.max(120, idx + 1);
+      ddState.highlight = idx;
+      renderDropdownBody();
+      document.querySelector(`#ddBody [data-idx="${idx}"]`)
+        ?.scrollIntoView({block: "nearest"});
+    }
+  };
+}
+
+/* ---------- 選設備 ---------- */
+const normEquipText = (s) => String(s || "").replaceAll("輥", "轆").toLowerCase();
+function equipSearchText(e){
+  return normEquipText([e.name, ...(e.aliases || []), e.plant_no, e.area,
+    e.subsystem, e.note, ...(e.pipeline_tags || [])].join(" "));
+}
+function filterEquipment(list, kw, area, system, tag){
+  const q = normEquipText(kw.trim());
+  return list.filter((e) =>
+    (!area || e.area === area) &&
+    (!system || e.subsystem === system) &&
+    (!tag || (e.pipeline_tags || []).includes(tag)) &&
+    (!q || equipSearchText(e).includes(q)));
+}
+function openEquipmentPicker(){
+  let chosen = draft.equipment
+    ? equipment.find((e) => e.id === draft.equipment.id) || null : null;
+  let workType = draft.workType || "更換";
+  const areas = [...new Set(equipment.map((e) => e.area))];
+  const systems = [...new Set(equipment.map((e) => e.subsystem).filter(Boolean))];
+  const tags = [...new Set(equipment.flatMap((e) => e.pipeline_tags || []))];
+  const areaCount = (a) => equipment.filter((e) => e.area === a).length;
+  const tagCount = (t) => equipment.filter((e) => (e.pipeline_tags || []).includes(t)).length;
+  openModal(`<div class="modal-card w-xl picker-card" role="dialog" aria-modal="true" aria-label="選設備">
+    <div class="picker-head"><h2>選設備</h2>
+      <button type="button" id="peClose">關閉 ✕</button></div>
+    <p class="picker-desc">選一台設備＋工作類型，工程名稱自動帶入；設備本體廠內提供，不列採購價。</p>
+    <div style="margin-top:12px"><input class="manager-input" id="peSearch"
+      placeholder="搜尋設備名稱、別名或廠內編號…" aria-label="搜尋設備"></div>
+    <div class="picker-filters">
+      <select class="manager-input" id="peArea" aria-label="依大區篩選">
+        <option value="">全部大區</option>
+        ${areas.map((a) => `<option value="${esc(a)}">${esc(a)}（${areaCount(a)} 台）</option>`).join("")}
+      </select>
+      <select class="manager-input" id="peSystem" aria-label="依子系統篩選">
+        <option value="">全部子系統</option>
+        ${systems.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}
+      </select>
+      <select class="manager-input" id="peTag" aria-label="依管線類別篩選">
+        <option value="">全部管線類別</option>
+        ${tags.map((t) => `<option value="${esc(t)}">${esc(t)}（${tagCount(t)} 台）</option>`).join("")}
+      </select>
+    </div>
+    <p class="picker-status" id="peCount" role="status"></p>
+    <div class="picker-list" id="peList"></div>
+    <p class="work-label">工作類型</p>
+    <div class="work-pills" id="peWork">
+      ${WORK_TYPES.map((w) => `<button type="button" data-work="${w}"
+        class="${w === workType ? "active" : ""}" aria-pressed="${w === workType}">${w}</button>`).join("")}
+    </div>
+    <p class="picker-chosen" id="peChosen" role="status"></p>
+    <div class="picker-actions">
+      <button type="button" class="btn-secondary-text" id="peCancel">取消</button>
+      <button type="button" class="btn-accent" id="peConfirm">帶入工程名稱</button>
+    </div></div>`, "drawer");
+  const draw = () => {
+    const hits = filterEquipment(equipment, $("peSearch").value,
+      $("peArea").value, $("peSystem").value, $("peTag").value);
+    $("peCount").textContent =
+      `符合 ${fmt(hits.length)} 台，顯示前 ${Math.min(60, hits.length)} 台，請搜尋或依子系統篩選縮小範圍`;
+    $("peList").innerHTML = hits.length
+      ? hits.slice(0, 60).map((e) => `<button type="button"
+          class="picker-item${chosen && chosen.id === e.id ? " selected" : ""}"
+          data-eid="${e.id}">
+          <span>${esc(e.name.replaceAll("輥", "轆"))}</span>
+          <span class="sub">${esc(e.area)} ＞ ${esc(e.subsystem || "")}${e.plant_no ? "・" + esc(e.plant_no) : ""}</span>
+        </button>`).join("")
+      : `<p class="picker-empty">查無符合設備，請換關鍵字或到「設備資料庫」新增。</p>`;
+    $("peList").querySelectorAll("[data-eid]").forEach((el) => el.onclick = () => {
+      chosen = equipment.find((e) => e.id === Number(el.dataset.eid));
+      draw();
+    });
+    const confirmBtn = $("peConfirm");
+    confirmBtn.disabled = !chosen;
+    $("peChosen").textContent = chosen
+      ? `${chosen.area} ＞ ${chosen.subsystem || ""} ＞ ${chosen.name.replaceAll("輥", "轆")}；工程名稱自動帶入：${chosen.name.replaceAll("輥", "轆")}${WORK_TYPE_MAP[workType].projectSuffix}`
+      : "尚未選設備，請在上方清單點選一台。";
+  };
+  ["peSearch", "peArea", "peSystem", "peTag"].forEach((id) => $(id).oninput = draw);
+  $("peWork").querySelectorAll("[data-work]").forEach((b) => b.onclick = () => {
+    workType = b.dataset.work;
+    $("peWork").querySelectorAll("[data-work]").forEach((x) => {
+      x.classList.toggle("active", x === b);
+      x.setAttribute("aria-pressed", x === b);
+    });
+    draw();
+  });
+  $("peClose").onclick = closeModal;
+  $("peCancel").onclick = closeModal;
+  $("peConfirm").onclick = () => {
+    if(!chosen) return;
+    const name = chosen.name.replaceAll("輥", "轆");
+    draft.equipment = {id: chosen.id, name, area: chosen.area, system: chosen.subsystem || ""};
+    draft.workType = workType;
+    const projectName = `${name}${WORK_TYPE_MAP[workType].projectSuffix}`;
+    draft.header.projectName = projectName;
+    closeModal();
+    renderEstimate();
+    queueSave();
+    setSaveStatus(`已選設備「${chosen.area}＞${chosen.subsystem || ""}＞${name}」${workType}，工程名稱帶入「${projectName}」，可再手改；設備本體廠內提供，不列採購價。`);
+  };
   draw();
 }
-function editEquipment(id){
-  const e = id ? equipment.find(x=>x.id===id)
-    : {area:"",subsystem:"",name:"",aliases:[],plant_no:"",spec:"",weight:"",
-       pipe_size:"",note:"",pipeline_tags:[],inferred:false,sort_order:9999};
-  openModal(`<h3>${id?"編輯":"新增"}設備</h3>
-    ${[["area","大區"],["subsystem","製程段"],["name","名稱"],["plant_no","廠內編號"],
-       ["spec","規格"],["weight","重量"],["pipe_size","接管尺寸"],["note","備註"]]
-      .map(([k,l])=>`<label>${l}<input id="ee_${k}" value="${esc(e[k]||"")}"></label>`).join("")}
-    <label>別名（逗號分隔）<input id="ee_aliases" value="${esc((e.aliases||[]).join(","))}"></label>
-    <label>管線標籤（逗號分隔）<input id="ee_tags" value="${esc((e.pipeline_tags||[]).join(","))}"></label>
-    <label><input type="checkbox" id="ee_inferred" ${e.inferred?"checked":""}> 推論，待確認</label>
-    <div class="row gap"><button class="primary grow" id="eeSave">儲存</button>
-    <button id="eeCancel" class="grow">取消</button></div>`);
-  $("eeCancel").onclick = closeModal;
-  $("eeSave").onclick = async () => {
-    const rec = {aliases:$("ee_aliases").value.split(",").map(s=>s.trim()).filter(Boolean),
-      pipeline_tags:$("ee_tags").value.split(",").map(s=>s.trim()).filter(Boolean),
-      inferred:$("ee_inferred").checked, updated_at:new Date().toISOString()};
-    ["area","subsystem","name","plant_no","spec","weight","pipe_size","note"]
-      .forEach(k => rec[k] = $("ee_"+k).value.trim());
-    if(!rec.area || !rec.name){ toast("大區與名稱不可空白"); return; }
-    const q = id ? sb.from("equipment").update(rec).eq("id",id).select().single()
-                 : sb.from("equipment").insert({...rec, sort_order:9999}).select().single();
-    const {data, error} = await q;
-    if(error){ toast("儲存失敗："+error.message); return; }
-    if(id) equipment[equipment.findIndex(x=>x.id===id)] = data; else equipment.push(data);
-    closeModal(); renderEquipment();
+function addEquipmentLaborRow(){
+  const sel = draft.equipment;
+  if(!sel) return;
+  const map = WORK_TYPE_MAP[draft.workType];
+  const labor = catalog.labor.find((i) => i.category === "設備拆裝" && i.name === map.laborName)
+    || catalog.labor.find((i) => i.name === map.laborName);
+  const rowName = `${sel.name.replaceAll("輥", "轆")}${map.rowSuffix}`;
+  const newRow = {name: rowName, unit: labor?.unit ?? "台",
+    price: labor ? Number(labor.price) : 0, qty: 1,
+    remark: "設備本體廠內提供", category: "設備拆裝"};
+  const blankIdx = draft.laborRows.findIndex((r) => !r.name.trim());
+  if(blankIdx >= 0) draft.laborRows[blankIdx] = newRow;
+  else draft.laborRows.push(newRow);
+  renderEstimate();
+  queueSave();
+  setSaveStatus(labor && Number(labor.price) > 0
+    ? `已加入工資列「${rowName}」數量 1 ${newRow.unit}、單價 ${fmt(labor.price)} 元（取自單價資料庫「${map.laborName}」），備註「設備本體廠內提供」。`
+    : `已加入工資列「${rowName}」數量 1 ${newRow.unit}，單價待定價（目前 0 元）：請至單價資料庫「設備拆裝」分類為「${map.laborName}」定價，定價後重新加入或在工資選單重選帶入。`);
+}
+
+/* ---------- 預帶文字（admin，資料來源差異） ---------- */
+function openDefaultsEditor(){
+  const h = (headerDefaults && headerDefaults.header) || {};
+  const f = (headerDefaults && headerDefaults.footer) || {};
+  const field = (id, label, val) =>
+    `<label>${label}<input class="manager-input" id="df_${id}" value="${esc(val || "")}"></label>`;
+  openModal(`<div class="modal-card w-lg scroll-modal" role="dialog" aria-modal="true" aria-label="預帶文字">
+    <h2>預帶文字（新草稿自動帶入）</h2>
+    <div class="form-grid" style="margin-top:12px">
+      ${field("company", "公司名稱", h.company)}${field("plant", "廠別", h.plant)}
+      ${field("designer", "設計者", h.designer)}${field("phone", "電話", h.phone)}
+      ${field("paymentTerms", "付款條件", f.paymentTerms)}
+      ${field("vendorQuote", "廠商報價", f.vendorQuote)}
+      ${field("responsible", "負責人", f.responsible)}
+      ${field("address", "地址", f.address)}${field("footerPhone", "頁尾電話", f.footerPhone)}
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary-text" id="dfCancel">取消</button>
+      <button type="button" class="btn-confirm-accent" id="dfSave">儲存</button>
+    </div></div>`);
+  $("dfCancel").onclick = closeModal;
+  $("dfSave").onclick = async () => {
+    const val = (id) => $("df_" + id).value.trim();
+    headerDefaults = {
+      header: {company: val("company"), plant: val("plant"),
+               designer: val("designer"), phone: val("phone")},
+      footer: {paymentTerms: val("paymentTerms"), vendorQuote: val("vendorQuote"),
+               responsible: val("responsible"), address: val("address"),
+               footerPhone: val("footerPhone")}};
+    const {error} = await sb.from("app_settings")
+      .upsert({key: "header_defaults", value: headerDefaults,
+               updated_at: new Date().toISOString()});
+    if(error){ setSaveStatus("預帶文字儲存失敗，請檢查連線後再修改一次"); return; }
+    closeModal();
+    setSaveStatus("預帶文字已儲存，新草稿會自動帶入");
   };
 }
-$("addEquipBtn").onclick = () => editEquipment(null);
+
+/* ---------- 分頁切換 ---------- */
+function syncTabs(){
+  document.querySelectorAll("#tabs button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tab === view));
+  $("mainEstimate").classList.toggle("hidden", view !== "estimate");
+  $("tab-equipment").classList.toggle("hidden", view !== "equipment");
+  $("tab-catalog").classList.toggle("hidden", view !== "catalog");
+  $("tab-outputs").classList.toggle("hidden", view !== "outputs");
+}
+$("tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-tab]");
+  if(!btn) return;
+  view = btn.dataset.tab;
+  if(view !== "estimate"){ preview = false; printNotice = ""; }
+  syncTabs();
+  renderAll();
+});
+function renderAll(){
+  syncTabs();
+  renderToolbar();
+  if(view === "estimate") renderEstimate();
+  else if(view === "equipment") renderEquipment();
+  else if(view === "catalog") renderCatalog();
+  else if(view === "outputs") renderOutputs();
+  $("floatingBtns").classList.toggle("hidden", view !== "estimate" || preview);
+}
+
+
+function bindSearchInput(id, onValue){
+  const el = $(id);
+  if(!el) return;
+  let composing = false;
+  el.addEventListener("compositionstart", () => { composing = true; });
+  el.addEventListener("compositionend", () => {
+    composing = false;
+    onValue(el.value);
+  });
+  el.addEventListener("input", () => { if(!composing) onValue(el.value); });
+}
+
+/* ---------- 設備資料庫 ---------- */
+const PIPE_ACCESSORIES = {
+  "漿料管": ["蝶閥", "刀閘閥", "磁式流量計", "濃度計", "膨脹接頭"],
+  "白水管": ["蝶閥", "止回閥", "Y 型過濾器", "流量計"],
+  "清水／製程水": ["球閥", "減壓閥", "過濾器", "壓力表"],
+  "蒸汽管": ["截止閥", "安全閥", "疏水閥", "減壓閥", "膨脹彎管", "保溫", "管架"],
+  "冷凝水管": ["疏水閥", "止回閥", "Y 型過濾器", "流量計"],
+  "沼氣管": ["阻火器", "水封", "洩壓閥", "冷凝水排放閥", "氣體偵測器", "防爆接線"],
+  "SRF／燃料風送": ["旋轉閥", "風送管", "彎頭耐磨襯", "袋式除塵器"],
+  "煙氣管": ["煙道", "膨脹接頭", "擋板閥", "採樣口", "CEMS 探頭"],
+  "壓縮空氣": ["球閥", "過濾器", "調壓閥", "油水分離器"],
+  "化學藥品": ["球閥", "止回閥", "安全閥", "防腐管材", "洩漏收集盤"],
+  "冷卻水": ["蝶閥", "止回閥", "膨脹接頭", "流量計"],
+  "鍋爐給水／純水": ["止回閥", "調節閥", "流量計", "取樣冷卻器"],
+  "廢水／污泥": ["刀閘閥", "止回閥", "流量計", "液位計"],
+};
+let equipState = {kw: "", area: "", system: "", tag: "", showAll: false, form: null, formError: ""};
+function renderEquipment(){
+  const areas = [...new Set(equipment.map((e) => e.area))];
+  const systems = [...new Set(equipment.map((e) => e.subsystem).filter(Boolean))];
+  const tags = [...new Set(equipment.flatMap((e) => e.pipeline_tags || []))];
+  const areaSummary = areas.map((a) =>
+    `${a} ${equipment.filter((e) => e.area === a).length} 台`).join("、");
+  const hits = filterEquipment(equipment, equipState.kw, equipState.area,
+    equipState.system, equipState.tag);
+  const shown = equipState.showAll ? hits : hits.slice(0, 100);
+  const form = equipState.form;
+  $("tab-equipment").innerHTML = `
+    <div class="manager-head">
+      <p class="desc" style="flex:1;min-width:0;margin:0">設備共 ${fmt(equipment.length)} 台：${esc(areaSummary)}。設備本體由其他單位採購，估價只算安裝、維修、拆裝、更換工料。</p>
+      ${isAdmin() ? `<button type="button" class="btn-accent" id="addEquipBtn" style="padding-inline:16px">＋ 新增設備</button>` : ""}
+    </div>
+    <div class="manager-tools">
+      <input class="manager-input" id="equipSearch" type="search"
+        placeholder="搜尋設備名稱、別名（英文/型式）或廠內編號…" aria-label="搜尋設備"
+        value="${esc(equipState.kw)}">
+      <select id="equipArea" aria-label="依大區篩選">
+        <option value="">全部大區</option>
+        ${areas.map((a) => `<option value="${esc(a)}" ${equipState.area === a ? "selected" : ""}>${esc(a)}（${equipment.filter((e) => e.area === a).length} 台）</option>`).join("")}
+      </select>
+      <select id="equipSystem" aria-label="依子系統篩選">
+        <option value="">全部子系統</option>
+        ${systems.map((s) => `<option value="${esc(s)}" ${equipState.system === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
+      </select>
+      <select id="equipTag" aria-label="依管線類別篩選">
+        <option value="">全部管線類別</option>
+        ${tags.map((t) => `<option value="${esc(t)}" ${equipState.tag === t ? "selected" : ""}>${esc(t)}（${equipment.filter((e) => (e.pipeline_tags || []).includes(t)).length} 台）</option>`).join("")}
+      </select>
+    </div>
+    ${equipState.tag ? `<p class="desc">管線類別「${esc(equipState.tag)}」為推論整理，待確認；管路附件：${esc((PIPE_ACCESSORIES[equipState.tag] || []).join("、"))}（附件清單供相關項目推薦使用，不列入材料項目）</p>` : ""}
+    ${form ? equipmentFormHtml(form) : ""}
+    <p class="desc" role="status">符合 ${fmt(hits.length)} 台${hits.length > shown.length ? `，顯示前 ${shown.length} 台` : ""}</p>
+    ${hits.length === 0
+      ? `<div class="empty-state">查無符合設備，可用「＋ 新增設備」新增。</div>`
+      : `<div class="cards grid2">${shown.map(equipmentCardHtml).join("")}</div>`}
+    ${hits.length > shown.length
+      ? `<div class="show-all-row"><button type="button" class="btn-secondary-text" id="equipShowAll">顯示全部 ${fmt(hits.length)} 台</button></div>` : ""}`;
+  bindSearchInput("equipSearch", (v) => {
+    equipState.kw = v; equipState.showAll = false;
+    renderEquipment();
+    const el = $("equipSearch");
+    el.focus(); el.setSelectionRange(el.value.length, el.value.length);
+  });
+  $("equipArea").onchange = (e) => { equipState.area = e.target.value; equipState.showAll = false; renderEquipment(); };
+  $("equipSystem").onchange = (e) => { equipState.system = e.target.value; equipState.showAll = false; renderEquipment(); };
+  $("equipTag").onchange = (e) => { equipState.tag = e.target.value; equipState.showAll = false; renderEquipment(); };
+  const addBtn = $("addEquipBtn");
+  if(addBtn) addBtn.onclick = () => {
+    equipState.form = {id: null, area: equipState.area || areas[0] || "", subsystem: "",
+      name: "", aliases: "", plant_no: "", spec: "", weight: "", pipe_size: "",
+      note: "", tags: "", inferred: false};
+    equipState.formError = "";
+    renderEquipment();
+  };
+  const showAllBtn = $("equipShowAll");
+  if(showAllBtn) showAllBtn.onclick = () => { equipState.showAll = true; renderEquipment(); };
+  $("tab-equipment").querySelectorAll("[data-editequip]").forEach((b) =>
+    b.onclick = () => {
+      const e = equipment.find((x) => x.id === Number(b.dataset.editequip));
+      equipState.form = {id: e.id, area: e.area, subsystem: e.subsystem || "",
+        name: e.name, aliases: (e.aliases || []).join("、"), plant_no: e.plant_no || "",
+        spec: e.spec || "", weight: e.weight || "", pipe_size: e.pipe_size || "",
+        note: e.note || "", tags: (e.pipeline_tags || []).join("、"),
+        inferred: !!e.inferred};
+      equipState.formError = "";
+      renderEquipment();
+      window.scrollTo(0, 0);
+    });
+  $("tab-equipment").querySelectorAll("[data-delequip]").forEach((b) =>
+    b.onclick = () => {
+      const e = equipment.find((x) => x.id === Number(b.dataset.delequip));
+      askConfirm("刪除設備",
+        `確定要刪除設備「${e.name}」（${e.area}＞${e.subsystem || ""}）嗎？刪除後選設備清單將不再出現；已填入估價單的工程名稱與明細不受影響。`,
+        "確定刪除", async () => {
+          const {error} = await sb.from("equipment").delete().eq("id", e.id);
+          if(error){ equipmentSaveFailed(); return; }
+          equipment = equipment.filter((x) => x.id !== e.id);
+          if(equipState.form?.id === e.id) equipState.form = null;
+          queueEquipmentSave();
+          renderEquipment();
+        });
+    });
+  if(form) bindEquipmentForm();
+}
+function equipmentCardHtml(e){
+  const alias = (e.aliases || []).length ? `（${esc(e.aliases.join("、"))}）` : "";
+  const specs = [e.spec ? `規格 ${e.spec}` : "", e.weight ? `重量 ${e.weight}` : "",
+                 e.pipe_size ? `接管 ${e.pipe_size}` : ""].filter(Boolean).join("・");
+  return `<article class="item-card">
+    <p class="card-name">${esc(e.name.replaceAll("輥", "轆"))}<span class="muted" style="font-weight:400;font-size:14px">${alias}</span></p>
+    <p class="card-sub">${esc(e.area)} ＞ ${esc(e.subsystem || "")}${e.plant_no ? `・廠內編號 ${esc(e.plant_no)}` : ""}</p>
+    ${(e.pipeline_tags || []).length ? `<p class="card-line">管線：${esc(e.pipeline_tags.join("、"))}</p>` : ""}
+    ${specs ? `<p class="card-line">${esc(specs)}</p>` : ""}
+    ${e.note ? `<p class="card-sub">${esc(e.note)}</p>` : ""}
+    ${isAdmin() ? `<div class="card-actions">
+      <button type="button" class="act-accent" data-editequip="${e.id}">編輯</button>
+      <button type="button" class="act-danger" data-delequip="${e.id}">刪除</button>
+    </div>` : ""}
+  </article>`;
+}
+function equipmentFormHtml(form){
+  const areas = [...new Set(equipment.map((e) => e.area))];
+  const systems = [...new Set(equipment.map((e) => e.subsystem).filter(Boolean))];
+  const field = (key, label, extra) =>
+    `<label>${label}<input class="manager-input" id="ee_${key}" value="${esc(form[key] ?? "")}" ${extra || ""}></label>`;
+  return `<div class="form-card" aria-label="${form.id ? "編輯設備" : "新增設備"}">
+    <h2>${form.id ? "編輯設備" : "新增設備"}</h2>
+    <div class="form-grid">
+      <label>大區<input class="manager-input" id="ee_area" list="eeAreas" value="${esc(form.area)}">
+        <datalist id="eeAreas">${areas.map((a) => `<option value="${esc(a)}">`).join("")}</datalist></label>
+      <label>子系統<input class="manager-input" id="ee_subsystem" list="eeSystems"
+        placeholder="如 壓榨部、乾燥部" value="${esc(form.subsystem)}">
+        <datalist id="eeSystems">${systems.map((s) => `<option value="${esc(s)}">`).join("")}</datalist></label>
+      ${field("name", "設備名稱")}
+      ${field("aliases", "別名（英文/型式）")}
+      ${field("plant_no", "廠內編號")}
+      ${field("spec", "規格")}
+      <label>重量<input class="manager-input" id="ee_weight" placeholder="12,500 kg" value="${esc(form.weight)}"></label>
+      <label>接管尺寸<input class="manager-input" id="ee_pipe_size" placeholder="4&quot; 10K" value="${esc(form.pipe_size)}"></label>
+      ${field("note", "備註")}
+      ${field("tags", "管線類別（頓號分隔）")}
+    </div>
+    ${equipState.formError ? `<p class="form-error" role="alert">${esc(equipState.formError)}</p>` : ""}
+    <div class="form-actions">
+      <button type="button" class="btn-secondary-text" id="eeCancel">取消</button>
+      <button type="button" class="btn-accent" id="eeSave">儲存設備</button>
+    </div></div>`;
+}
+function bindEquipmentForm(){
+  $("eeCancel").onclick = () => { equipState.form = null; renderEquipment(); };
+  $("eeSave").onclick = async () => {
+    const val = (k) => $("ee_" + k).value.trim();
+    const rawName = val("name");
+    const name = rawName.replaceAll("輥", "轆");
+    const aliases = val("aliases").split(/[、,，]/).map((s) => s.trim()).filter(Boolean);
+    if(rawName.includes("輥") && !aliases.includes(rawName)) aliases.push(rawName);
+    const rec = {area: val("area"), subsystem: val("subsystem"), name,
+      aliases, plant_no: val("plant_no"), spec: val("spec"), weight: val("weight"),
+      pipe_size: val("pipe_size"), note: val("note"),
+      pipeline_tags: val("tags").split(/[、,，]/).map((s) => s.trim()).filter(Boolean),
+      inferred: equipState.form.inferred || false,
+      updated_at: new Date().toISOString()};
+    if(!name){ equipState.formError = "設備名稱不可空白。"; renderEquipment(); return; }
+    if(!rec.area){ equipState.formError = "大區不可空白。"; renderEquipment(); return; }
+    const id = equipState.form.id;
+    const q = id ? sb.from("equipment").update(rec).eq("id", id).select().single()
+                 : sb.from("equipment").insert({...rec, sort_order: 9999}).select().single();
+    const {data, error} = await q;
+    if(error){ equipmentSaveFailed(); return; }
+    if(id) equipment[equipment.findIndex((x) => x.id === id)] = data;
+    else equipment.push(data);
+    equipState.form = null;
+    queueEquipmentSave();
+    renderEquipment();
+  };
+}
 
 /* ---------- 單價資料庫 ---------- */
+let catalogState = {kind: "material", kw: "", category: "", showAll: false,
+                    form: null, formError: "", dupAck: false};
+const ceilPrice = (base, markup) => Math.ceil(base * markup - 1e-9);
 function renderCatalog(){
-  const kind = $("catalogKind").value;
-  const cats = [...new Set(catalog[kind].map(x=>x.category))];
-  $("catalogCategory").innerHTML = `<option value="">全部分類</option>` +
-    cats.map(c=>`<option>${esc(c)}</option>`).join("");
-  document.querySelector('[data-kind="material"]').textContent = `材料（${catalog.material.length}）`;
-  document.querySelector('[data-kind="labor"]').textContent = `工資（${catalog.labor.length}）`;
-  $("catalogNote").textContent = kind==="labor"
-    ? "工資單價依公司規定（新屋廠設計組不銹鋼配管基準工資 2019/08/05），可修改，但不輕易更新。"
-    : `材料共 ${catalog.material.length} 筆；工資共 ${catalog.labor.length} 筆。`;
-  const draw = () => {
-    const kw = $("catalogSearch").value.trim(), cat = $("catalogCategory").value;
-    const hits = catalog[kind].filter(x =>
-      (!cat || x.category===cat) && (!kw || (x.name+x.category).includes(kw)));
-    $("catalogList").innerHTML = hits.slice(0,300).map(x => `<div class="item-card">
-      <h3>${esc(x.name)}</h3>
-      <div class="muted small">${esc(x.category)}</div>
-      <div>${esc(x.unit)}　單價 <b>${fmt(x.price)}</b>
-        <span class="muted small">（基礎 ${fmt(x.base_price)} × ${x.markup}）</span></div>
-      ${profile.role==="admin"?`<button data-editcat="${x.id}">編輯</button>
-      <button data-delcat="${x.id}" class="danger">刪除</button>`:""}
-      </div>`).join("");
-    $("catalogList").querySelectorAll("[data-editcat]").forEach(b =>
-      b.onclick = () => editCatalog(kind, Number(b.dataset.editcat)));
-    $("catalogList").querySelectorAll("[data-delcat]").forEach(b =>
-      b.onclick = async () => {
-        if(!confirm("確定刪除這個項目？")) return;
-        const {error} = await sb.from("price_items").delete().eq("id", b.dataset.delcat);
-        if(error){ toast("刪除失敗："+error.message); return; }
-        catalog[kind] = catalog[kind].filter(x=>x.id!==Number(b.dataset.delcat)); draw();
-      });
+  const kind = catalogState.kind;
+  const kindLabel = kind === "material" ? "材料" : "工資";
+  const items = catalog[kind];
+  const cats = [...new Set(items.map((x) => x.category))];
+  const q = catalogState.kw.trim().toLowerCase();
+  const hits = items.filter((x) =>
+    (!catalogState.category || x.category === catalogState.category) &&
+    (!q || x.name.toLowerCase().includes(q) || x.category.toLowerCase().includes(q)));
+  const shown = catalogState.showAll ? hits : hits.slice(0, 100);
+  const narrow = matchMedia("(max-width: 767px)").matches;
+  const form = catalogState.form;
+  $("tab-catalog").innerHTML = `
+    <div class="manager-head">
+      <div class="segmented kind-seg" role="tablist" aria-label="資料庫種類">
+        <button type="button" data-kind="material" role="tab"
+          aria-selected="${kind === "material"}" class="${kind === "material" ? "active" : ""}">材料（${fmt(catalog.material.length)} 筆）</button>
+        <button type="button" data-kind="labor" role="tab"
+          aria-selected="${kind === "labor"}" class="${kind === "labor" ? "active" : ""}">工資（${fmt(catalog.labor.length)} 筆）</button>
+      </div>
+      ${isAdmin() ? `<button type="button" class="btn-accent" id="addCatalogBtn"
+          style="flex:1;padding-inline:16px">＋ 新增${kindLabel}項目</button>
+        <button type="button" class="btn-danger-outline" id="restoreSeedBtn"
+          style="flex:1">還原原始估價資料</button>` : ""}
+    </div>
+    ${kind === "labor" ? `<p class="desc strong">工資單價依公司規定（新屋廠設計組不銹鋼配管基準工資 2019/08/05），可修改，但不輕易更新。</p>` : ""}
+    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價先設 0 待定價，請依實際工料自行定價。</p>
+    <div class="manager-tools">
+      <input class="manager-input" id="catalogSearch" type="search"
+        placeholder="搜尋名稱或分類關鍵字…" aria-label="搜尋單價項目關鍵字"
+        value="${esc(catalogState.kw)}">
+      <select id="catalogCategory" aria-label="依分類篩選">
+        <option value="">全部分類</option>
+        ${cats.map((c) => `<option value="${esc(c)}" ${catalogState.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+      </select>
+    </div>
+    ${form ? catalogFormHtml(form, kindLabel, cats) : ""}
+    <p class="desc" role="status">符合 ${fmt(hits.length)} 筆${hits.length > shown.length ? `，顯示前 ${shown.length} 筆` : ""}</p>
+    ${hits.length === 0
+      ? `<div class="empty-state">查無符合項目。</div>`
+      : narrow
+        ? `<div class="cards">${shown.map(catalogCardHtml).join("")}</div>`
+        : catalogTableHtml(shown)}
+    ${hits.length > shown.length
+      ? `<div class="show-all-row"><button type="button" class="btn-secondary-text" id="catalogShowAll">顯示全部 ${fmt(hits.length)} 筆</button></div>` : ""}`;
+  $("tab-catalog").querySelectorAll("[data-kind]").forEach((b) => b.onclick = () => {
+    catalogState.kind = b.dataset.kind;
+    catalogState.category = "";
+    catalogState.showAll = false;
+    catalogState.form = null;
+    renderCatalog();
+  });
+  bindSearchInput("catalogSearch", (v) => {
+    catalogState.kw = v; catalogState.showAll = false;
+    renderCatalog();
+    const el = $("catalogSearch");
+    el.focus(); el.setSelectionRange(el.value.length, el.value.length);
+  });
+  $("catalogCategory").onchange = (e) => {
+    catalogState.category = e.target.value; catalogState.showAll = false; renderCatalog();
   };
-  ["catalogSearch","catalogCategory"].forEach(id => $(id).oninput = draw);
-  draw();
+  const addBtn = $("addCatalogBtn");
+  if(addBtn) addBtn.onclick = () => {
+    catalogState.form = {id: null,
+      category: catalogState.category || cats[0] || "", name: "",
+      unit: kind === "material" ? "PC" : "式", base_price: "",
+      markup: kind === "material" ? "1.1" : "1", price: "", is_manual: false};
+    catalogState.formError = ""; catalogState.dupAck = false;
+    renderCatalog();
+  };
+  const restoreBtn = $("restoreSeedBtn");
+  if(restoreBtn) restoreBtn.onclick = () => askConfirm("還原原始估價資料",
+    "確定要還原嗎？單價資料庫將回到原始材料 596 筆（含 2026-12-14 更新的 133 項材料平均單價與異常核准價：雙頭立布 25 元、槽鐵 39 元/KG、彎頭 385 元）與工資 295 筆（依公司規定基準工資 2019/08/05，含設備費用 4 筆與設備拆裝 5 筆待定價），您新增或修改的項目會被清除；目前估價草稿與設備資料庫不會被清空。",
+    "確定還原", async () => {
+      setSaveStatus("保存中…");
+      const {error} = await sb.rpc("restore_seed_prices");
+      if(error){ setSaveStatus("還原保存失敗，請再試一次"); return; }
+      const prices = await fetchAll("price_items", "sort_order");
+      catalog.material = prices.filter((p) => p.kind === "material");
+      catalog.labor = prices.filter((p) => p.kind === "labor");
+      setSaveStatus("已還原原始估價資料");
+      renderCatalog();
+    });
+  const showAllBtn = $("catalogShowAll");
+  if(showAllBtn) showAllBtn.onclick = () => { catalogState.showAll = true; renderCatalog(); };
+  bindCatalogActions(kind, kindLabel);
+  if(form) bindCatalogForm(kind, kindLabel);
 }
-$("catalogKind").onchange = renderCatalog;
-document.querySelectorAll("#catalogKindSeg button").forEach(b=>b.onclick=()=>{
-  document.querySelectorAll("#catalogKindSeg button").forEach(x=>x.classList.toggle("active",x===b));
-  $("catalogKind").value=b.dataset.kind; renderCatalog(); });
-function editCatalog(kind, id){
-  const x = id ? catalog[kind].find(v=>v.id===id)
-    : {category:"",name:"",unit:"",base_price:0,markup:1,price:0};
-  openModal(`<h3>${id?"編輯":"新增"}${kind==="material"?"材料":"工資"}項目</h3>
-    <label>分類<input id="ec_category" value="${esc(x.category)}"></label>
-    <label>名稱<input id="ec_name" value="${esc(x.name)}"></label>
-    <label>單位<input id="ec_unit" value="${esc(x.unit)}"></label>
-    <label>基礎單價<input id="ec_base" type="number" min="0" step="any" value="${x.base_price}"></label>
-    <label>加權倍數<input id="ec_markup" type="number" min="0" step="any" value="${x.markup}"></label>
-    <label>計價單價<input id="ec_price" type="number" min="0" step="any" value="${x.price}"></label>
-    <div class="row gap"><button class="primary grow" id="ecSave">儲存</button>
-    <button id="ecCancel" class="grow">取消</button></div>`);
-  const recalc = () => { $("ec_price").value =
-    Math.ceil((Number($("ec_base").value)||0) * (Number($("ec_markup").value)||0)); };
-  $("ec_base").oninput = recalc; $("ec_markup").oninput = recalc;
-  $("ecCancel").onclick = closeModal;
+function catalogCardHtml(x){
+  return `<article class="item-card">
+    <p class="card-name">${esc(x.name)}${x.is_manual ? `<span class="badge-manual">手填</span>` : ""}</p>
+    <p class="card-sub">${esc(x.category)}・單位 ${esc(x.unit)}</p>
+    <dl class="card-amounts">
+      <div><dt>基礎單價</dt><dd>${fmt(x.base_price)}</dd></div>
+      <div><dt>加權倍數</dt><dd>${esc(x.markup)}</dd></div>
+      <div><dt>計價單價</dt><dd>${Number(x.price) === 0 ? "待定價" : fmt(x.price)}</dd></div>
+    </dl>
+    ${isAdmin() ? `<div class="card-actions">
+      <button type="button" class="act-accent" data-editcat="${x.id}">編輯</button>
+      <button type="button" class="act-border" data-copycat="${x.id}">複製</button>
+      <button type="button" class="act-danger" data-delcat="${x.id}">刪除</button>
+    </div>` : ""}
+  </article>`;
+}
+function catalogTableHtml(shown){
+  return `<div class="table-wrap"><table class="manager-table">
+    <thead><tr><th>分類</th><th>名稱</th><th>單位</th>
+      <th class="right">基礎單價</th><th class="right">加權倍數</th>
+      <th class="right">計價單價</th>${isAdmin() ? "<th>操作</th>" : ""}</tr></thead>
+    <tbody>${shown.map((x) => `<tr>
+      <td>${esc(x.category)}</td>
+      <td>${esc(x.name)}${x.is_manual ? `<span class="badge-manual">手填</span>` : ""}</td>
+      <td>${esc(x.unit)}</td>
+      <td class="right num">${fmt(x.base_price)}</td>
+      <td class="right num">${esc(x.markup)}</td>
+      <td class="right num">${Number(x.price) === 0 ? "待定價" : fmt(x.price)}</td>
+      ${isAdmin() ? `<td class="row-actions">
+        <button type="button" class="act-accent" data-editcat="${x.id}">編輯</button>
+        <button type="button" class="act-border" data-copycat="${x.id}">複製</button>
+        <button type="button" class="act-danger" data-delcat="${x.id}">刪除</button></td>` : ""}
+    </tr>`).join("")}</tbody></table></div>`;
+}
+function bindCatalogActions(kind, kindLabel){
+  const openForm = (x, copy) => {
+    catalogState.form = {id: copy ? null : x.id, category: x.category,
+      name: copy ? `${x.name}（複製）` : x.name, unit: x.unit,
+      base_price: String(x.base_price), markup: String(x.markup),
+      price: String(x.price), is_manual: !!x.is_manual};
+    catalogState.formError = ""; catalogState.dupAck = false;
+    renderCatalog();
+    window.scrollTo(0, 0);
+  };
+  $("tab-catalog").querySelectorAll("[data-editcat]").forEach((b) =>
+    b.onclick = () => openForm(catalog[kind].find((x) => x.id === Number(b.dataset.editcat)), false));
+  $("tab-catalog").querySelectorAll("[data-copycat]").forEach((b) =>
+    b.onclick = () => openForm(catalog[kind].find((x) => x.id === Number(b.dataset.copycat)), true));
+  $("tab-catalog").querySelectorAll("[data-delcat]").forEach((b) =>
+    b.onclick = () => {
+      const x = catalog[kind].find((v) => v.id === Number(b.dataset.delcat));
+      askConfirm("刪除單價項目",
+        `確定要刪除${kindLabel}「${x.name}」嗎？刪除後下拉選單將不再出現；已填入估價明細的列不受影響。`,
+        "確定刪除", async () => {
+          const {error} = await sb.from("price_items").delete().eq("id", x.id);
+          if(error){ catalogSaveFailed(); return; }
+          catalog[kind] = catalog[kind].filter((v) => v.id !== x.id);
+          if(catalogState.form?.id === x.id) catalogState.form = null;
+          queueCatalogSave();
+          renderCatalog();
+        });
+    });
+}
+function catalogFormHtml(form, kindLabel, cats){
+  const duplicate = catalog[catalogState.kind].some((i) =>
+    i.id !== form.id && i.category.trim() === String(form.category).trim() &&
+    i.name.trim() === String(form.name).trim() && String(form.name).trim() !== "");
+  return `<div class="form-card" aria-label="${form.id ? "編輯單價項目" : "新增單價項目"}">
+    <h2>${form.id ? `編輯${kindLabel}項目` : `新增${kindLabel}項目`}</h2>
+    <div class="form-grid">
+      <label>分類（可選既有或自填新分類）
+        <input class="manager-input" id="ec_category" list="catalogCategories"
+          aria-label="分類" value="${esc(form.category)}">
+        <datalist id="catalogCategories">${cats.map((c) => `<option value="${esc(c)}">`).join("")}</datalist></label>
+      <label class="span2">名稱
+        <input class="manager-input" id="ec_name" aria-label="名稱" value="${esc(form.name)}"></label>
+      <label>單位<input class="manager-input" id="ec_unit" aria-label="單位" value="${esc(form.unit)}"></label>
+      <label>基礎單價（元）<input class="manager-input" id="ec_base" aria-label="基礎單價"
+        type="number" min="0" step="any" value="${esc(form.base_price)}"></label>
+      <label>加權倍數<input class="manager-input" id="ec_markup" aria-label="加權倍數"
+        type="number" min="0" step="any" value="${esc(form.markup)}"></label>
+      <label>計價單價（元）${form.is_manual ? "・手填" : "・自動計算"}
+        <input class="manager-input" id="ec_price" aria-label="計價單價"
+        type="number" min="0" step="any" value="${esc(form.price)}"></label>
+    </div>
+    ${form.is_manual ? `<button type="button" class="recalc-btn" id="ecRecalc">依公式重算（ROUNDUP 基礎單價 × 倍數）</button>` : ""}
+    ${catalogState.formError ? `<p class="form-error" role="alert">${esc(catalogState.formError)}</p>` : ""}
+    <div class="form-actions">
+      <button type="button" class="btn-secondary-text" id="ecCancel">取消</button>
+      <button type="button" class="btn-accent" id="ecSave">${duplicate && catalogState.dupAck ? "仍要儲存" : "儲存項目"}</button>
+    </div></div>`;
+}
+function bindCatalogForm(kind, kindLabel){
+  const form = catalogState.form;
+  const sync = () => {
+    form.category = $("ec_category").value;
+    form.name = $("ec_name").value;
+    form.unit = $("ec_unit").value;
+    form.base_price = $("ec_base").value;
+    form.markup = $("ec_markup").value;
+    form.price = $("ec_price").value;
+  };
+  const recalc = () => {
+    sync();
+    if(form.is_manual) return;
+    const base = Number(form.base_price), markup = Number(form.markup);
+    form.price = Number.isFinite(base) && Number.isFinite(markup) && markup > 0
+      ? String(ceilPrice(Math.max(base, 0), markup)) : "";
+    $("ec_price").value = form.price;
+    catalogState.dupAck = false;
+  };
+  $("ec_base").oninput = recalc;
+  $("ec_markup").oninput = recalc;
+  $("ec_price").oninput = () => {
+    if(!form.is_manual){
+      form.is_manual = true;
+      const label = $("ec_price").closest("label");
+      if(label && label.firstChild)
+        label.firstChild.textContent = "計價單價（元）・手填";
+      if(!$("ecRecalc")){
+        const btn = document.createElement("button");
+        btn.type = "button"; btn.className = "recalc-btn"; btn.id = "ecRecalc";
+        btn.textContent = "依公式重算（ROUNDUP 基礎單價 × 倍數）";
+        btn.onclick = () => {
+          sync();
+          const base = Number(form.base_price), markup = Number(form.markup);
+          form.is_manual = false;
+          form.price = Number.isFinite(base) && Number.isFinite(markup) && markup > 0
+            ? String(ceilPrice(Math.max(base, 0), markup)) : form.price;
+          renderCatalog();
+        };
+        $("ec_price").closest(".form-grid").after(btn);
+      }
+    }
+    catalogState.dupAck = false;
+  };
+  const recalcBtn = $("ecRecalc");
+  if(recalcBtn) recalcBtn.onclick = () => {
+    sync();
+    const base = Number(form.base_price), markup = Number(form.markup);
+    form.is_manual = false;
+    form.price = Number.isFinite(base) && Number.isFinite(markup) && markup > 0
+      ? String(ceilPrice(Math.max(base, 0), markup)) : form.price;
+    renderCatalog();
+  };
+  $("ecCancel").onclick = () => { catalogState.form = null; renderCatalog(); };
   $("ecSave").onclick = async () => {
-    const rec = {kind, category:$("ec_category").value.trim(), name:$("ec_name").value.trim(),
-      unit:$("ec_unit").value.trim(), base_price:Number($("ec_base").value)||0,
-      markup:Number($("ec_markup").value)||1, price:Number($("ec_price").value)||0,
-      updated_at:new Date().toISOString()};
-    if(!rec.category || !rec.name){ toast("分類與名稱不可空白"); return; }
-    if(rec.markup<=0){ toast("加權倍數必須大於 0"); return; }
-    const q = id ? sb.from("price_items").update(rec).eq("id",id).select().single()
-                 : sb.from("price_items").insert({...rec, sort_order:9999}).select().single();
+    sync();
+    const name = form.name.trim(), category = form.category.trim(), unit = form.unit.trim();
+    const basePrice = Number(form.base_price), markup = Number(form.markup),
+          price = Number(form.price);
+    const fail = (msg) => { catalogState.formError = msg; renderCatalog(); };
+    if(!name) return fail("名稱不可空白。");
+    if(!category) return fail("分類不可空白。");
+    if(!unit) return fail("單位不可空白。");
+    if(!Number.isFinite(basePrice) || basePrice < 0) return fail("基礎單價不可為負數。");
+    if(!Number.isFinite(markup) || markup <= 0) return fail("加權倍數需大於 0。");
+    if(!Number.isFinite(price) || price < 0) return fail("計價單價不可為負數。");
+    const duplicate = catalog[kind].some((i) =>
+      i.id !== form.id && i.category.trim() === category &&
+      i.name.trim() === name && name !== "");
+    if(duplicate && !catalogState.dupAck){
+      catalogState.dupAck = true;
+      return fail(`提醒：「${category}」分類中已有同名項目「${name}」。確認要儲存請再按一次儲存。`);
+    }
+    const rec = {kind, category, name, unit, base_price: basePrice, markup,
+      price: Math.round(price), is_manual: !!form.is_manual,
+      updated_at: new Date().toISOString()};
+    const q = form.id
+      ? sb.from("price_items").update(rec).eq("id", form.id).select().single()
+      : sb.from("price_items").insert({...rec, sort_order: 9999}).select().single();
     const {data, error} = await q;
-    if(error){ toast("儲存失敗："+error.message); return; }
-    if(id) catalog[kind][catalog[kind].findIndex(v=>v.id===id)] = data;
+    if(error){ catalogSaveFailed(); return; }
+    if(form.id) catalog[kind][catalog[kind].findIndex((v) => v.id === form.id)] = data;
     else catalog[kind].push(data);
-    closeModal(); renderCatalog();
+    catalogState.form = null;
+    queueCatalogSave();
+    renderCatalog();
   };
 }
-$("addCatalogBtn").onclick = () => editCatalog($("catalogKind").value, null);
 
 /* ---------- 成品管理 ---------- */
 let outputs = [];
+let outputState = {kw: "", kind: "", notice: "", busy: "", infoId: null,
+                   loading: false, loadError: false};
+const fmtTime = (iso) => new Date(iso).toLocaleString("zh-TW", {hour12: false});
 async function renderOutputs(){
+  outputState.loading = true;
+  drawOutputs();
   const {data, error} = await sb.from("finished_products").select("*")
-    .eq("owner", user.id).order("created_at",{ascending:false});
+    .eq("owner", user.id).order("created_at", {ascending: false});
+  outputState.loading = false;
+  outputState.loadError = !!error;
   outputs = error ? [] : data;
-  const draw = () => {
-    const kw = $("outputSearch").value.trim(), kind = $("outputKind").value;
-    const hits = outputs.filter(o => (!kind || o.kind===kind) &&
-      (!kw || (o.filename+o.project_name).includes(kw)));
-    $("outputCount").textContent = `共 ${outputs.length} 筆成品`;
-    $("outputList").innerHTML = hits.map(o => `<div class="item-card">
-      <h3>${esc(o.filename)}</h3>
-      <div class="muted small">${o.kind.toUpperCase()}・${new Date(o.created_at).toLocaleString("zh-TW")}</div>
-      <div>工程：${esc(o.project_name||"")}　總計：${fmt(o.total)}${o.pages?`　${o.pages} 頁`:""}</div>
-      ${o.draft_snapshot?`<button data-loadout="${o.id}">載入修改</button>
-        <button data-redl="${o.id}">重新下載</button>`:""}
-      <button data-info="${o.id}">查看資訊</button>
-      <button data-delout="${o.id}" class="danger">刪除</button></div>`).join("");
-    $("outputList").querySelectorAll("[data-loadout]").forEach(b => b.onclick = () => {
-      if(!confirm("載入成品將覆寫目前草稿，確定？")) return;
-      const o = outputs.find(v=>v.id===b.dataset.loadout);
-      draft = Object.assign(defaultDraft(), o.draft_snapshot);
-      renderAll(); queueSave();
-      document.querySelector('[data-tab="estimate"]').click();
-    });
-    $("outputList").querySelectorAll("[data-info]").forEach(b => b.onclick = () => {
-      const o = outputs.find(v=>v.id===b.dataset.info);
-      openModal(`<h3>成品資訊</h3><p>檔名：${esc(o.filename)}<br>工程：${esc(o.project_name||"")}<br>
-        發包單號：${esc(o.estimate_no||"")}<br>類型：${o.kind.toUpperCase()}<br>
-        總計：${fmt(o.total)}${o.pages?`<br>頁數：${o.pages}`:""}<br>
-        產出時間：${new Date(o.created_at).toLocaleString("zh-TW")}</p>
-        <button class="primary" onclick="document.getElementById('modal').classList.add('hidden')">關閉</button>`);
-    });
-    $("outputList").querySelectorAll("[data-redl]").forEach(b => b.onclick = () => {
-      const o = outputs.find(v=>v.id===b.dataset.redl);
-      if(!confirm("載入成品快照並重新下載？目前草稿將被覆寫。")) return;
-      draft = Object.assign(defaultDraft(), o.draft_snapshot); renderAll(); queueSave();
-      document.querySelector('[data-tab="estimate"]').click();
-      if(o.kind==="excel") $("excelBtn").click(); else openPreview();
-    });
-    $("outputList").querySelectorAll("[data-delout]").forEach(b => b.onclick = async () => {
-      if(!confirm("確定刪除這筆成品？")) return;
-      const {error} = await sb.from("finished_products").delete().eq("id", b.dataset.delout);
-      if(error){ toast("刪除失敗："+error.message); return; }
-      renderOutputs();
-    });
-  };
-  ["outputSearch","outputKind"].forEach(id => $(id).oninput = draw);
-  draw();
+  drawOutputs();
 }
-async function recordOutput(kind, filename, pages){
-  const c = calc();
-  const {error} = await sb.from("finished_products").insert({
-    owner:user.id, filename, project_name:draft.header.projectName,
-    estimate_no:draft.header.estimateNo, kind, total:c.total, pages:pages||null,
-    storage_path:null, draft_snapshot:JSON.parse(JSON.stringify(draft))});
-  if(error) toast("成品記錄失敗："+error.message);
-  else renderOutputs();
-}
-
-/* ---------- 輸出（格式凍結：Letter、37列、欄寬、列高20、標楷體） ---------- */
-const COLS = [4.88,37,4.88,4.88,11,11,15.5];
-const NOTE_LINES = ["（以上報價需包含工具準備、配合試車、安",
-                    "全防護措施連工帶料製作及安裝及配合夜",
-                    "間加班費用）"];
-function detailRows(){
-  const c = calc(); const rows = [];
-  const push = (cells, cls="") => rows.push({cells, cls});
-  push(["一","發包材料","","","","",""], "section");
-  draft.materialRows.forEach((r,i) => { if(r.name)
-    push([i+1, r.name, r.unit, r.qty, fmt(r.price), fmt(rowTotal(r)), r.remark]); });
-  push([draft.materialRows.filter(r=>r.name).length+1, "雜項材料", "式", 1,
-        fmt(c.misc), fmt(c.misc), `${Math.round(draft.rates.misc*100)}%`]);
-  push(["", `小計:${fmt(c.material)}`, "", "", "", "", ""], "subtotal");
-  push(["二","發包工資","","","","",""], "section");
-  draft.laborRows.forEach((r,i) => { if(r.name)
-    push([i+1, r.name, r.unit, r.qty, fmt(r.price), fmt(rowTotal(r)), r.remark]); });
-  NOTE_LINES.forEach((line,i) => rows.push({note:line, noteIndex:i}));
-  push(["", `小計:${fmt(c.labor)}`, "", "", "", "", ""], "subtotal");
-  push(["三","職業安全衛生費","","","","",""], "section");
-  push(["","（含工安人員、環安衛生設施環境清理）","","","","",""]);
-  push([1,"環安衛費用","式",1,fmt(c.safety),fmt(c.safety),
-        `${Math.round(draft.rates.safety*100)}%`]);
-  push(["四","管理利潤/工程保險","式",1,fmt(c.management),fmt(c.management),
-        `${Math.round(draft.rates.management*100)}%`]);
-  rows.push({blankTotal:true});
-  return rows;
-}
-function summaryRows(){
-  const c = calc();
-  const rows = [
-    {cells:["壹","配管及配電工程","","","","",""], cls:"section"},
-    {cells:["一","發包材料","式",1,fmt(c.material),fmt(c.material),""]},
-    {cells:["二","發包工資","式",1,fmt(c.labor),fmt(c.labor),""]},
-    {cells:["三","職業安全衛生費","式",1,fmt(c.safety),fmt(c.safety),
-            `${Math.round(draft.rates.safety*100)}%`]},
-    {cells:["四","管理利潤/工程保險","式",1,fmt(c.management),fmt(c.management),
-            `${Math.round(draft.rates.management*100)}%`]},
-    {blankTotal:true}];
-  while(rows.length < 26) rows.push({cells:["","","","","","",""]});
-  return rows;
-}
-function paginate(rows){
-  const pages = []; let cur = [];
-  for(const r of rows){
-    if(cur.length === 26){ pages.push(cur); cur = []; }
-    if(cur.length === 25 && r.cls === "section"){ pages.push(cur); cur = []; }
-    cur.push(r);
-  }
-  if(cur.length) pages.push(cur);
-  return pages.map(p => { while(p.length<26) p.push({cells:["","","","","","",""]}); return p; });
-}
-function shrinkStyle(text, colWidth){
-  const len = String(text??"").length;
-  const fit = Math.floor(colWidth * 1.9);
-  if(len <= fit) return "";
-  return `font-size:${Math.max(7, 11*fit/len).toFixed(1)}pt;`;
-}
-function rowHtml(r){
-  if(r.note !== undefined){
-    const border = r.noteIndex===0 ? "border-bottom:none"
-      : r.noteIndex===2 ? "border-top:none" : "border-top:none;border-bottom:none";
-    return `<tr><td colspan="2" class="note-cell" style="${border}">${esc(r.note)}</td>
-      <td></td><td></td><td></td><td></td><td></td></tr>`;
-  }
-  if(r.blankTotal){
-    const c = calc();
-    return `<tr><td></td><td class="center">以 下 空 白</td><td></td><td></td>
-      <td class="right">總計</td><td class="right">${fmt(c.total)}</td>
-      <td>一+二+三+四</td></tr>`;
-  }
-  const cells = r.cells;
-  return "<tr>" + cells.map((v,i) => {
-    const cls = i===0||i===2||i===3 ? "center" : i===4||i===5 ? "right" : "";
-    const slash = (i===4||i===5) && cells[1] && (v==="0"||v===0)
-      ? "background:linear-gradient(to top right,transparent calc(50% - .5px),#000 calc(50% - .5px),#000 calc(50% + .5px),transparent calc(50% + .5px));" : "";
-    const shown = (i===4||i===5) && cells[1] && (v==="0"||v===0) ? "" : v;
-    return `<td class="${cls} ${i===1||i===6?"wrap":""}"
-      style="${shrinkStyle(v,COLS[i])}${slash}">${esc(shown)}</td>`;
-  }).join("") + "</tr>";
-}
-function pageHtml(contentRows, pageNo, totalPages){
-  const h = draft.header, f = draft.footer;
-  const colgroup = "<colgroup>" + COLS.map(w =>
-    `<col style="width:${(w/COLS.reduce((a,b)=>a+b,0)*100).toFixed(2)}%">`).join("") + "</colgroup>";
-  return `<div class="page">
-    <div class="header-block">
-      <div class="company"><img src="${window.LOGO_DATA_URI}" alt="">${esc(h.company)}
-        <span class="plant">${esc(h.plant)}</span></div>
-      <div class="title">工程估價單
-        <span class="pageno">第 ${pageNo} 頁 / 共 ${totalPages} 頁</span></div>
-      <div class="hrow"><span>發包單號</span><span class="f">${esc(h.estimateNo)}</span>
-        <span>設計者</span><span class="f">${esc(h.designer)}</span>
-        <span>預定開工</span><span class="f">${esc(h.startDate)}</span></div>
-      <div class="hrow"><span>工程名稱</span><span class="f" style="flex:2.2">${esc(h.projectName)}</span>
-        <span>預定完工</span><span class="f">${esc(h.finishDate)}</span></div>
-      <div class="hrow"><span>工程地點</span><span class="f" style="flex:2.2">${esc(h.location)}</span>
-        <span>電話</span><span class="f phone">${esc(h.phone)}</span></div>
-      <div class="hrow"><span>日期</span><span class="f">${esc(h.date)}</span></div>
+function drawOutputs(){
+  const kw = outputState.kw.trim().toLowerCase();
+  const hits = outputs.filter((o) =>
+    (!outputState.kind || o.kind === outputState.kind) &&
+    (!kw || o.filename.toLowerCase().includes(kw) ||
+     (o.project_name || "").toLowerCase().includes(kw) ||
+     (o.estimate_no || "").toLowerCase().includes(kw)));
+  const narrow = matchMedia("(max-width: 767px)").matches;
+  $("tab-outputs").innerHTML = `
+    <div class="manager-head">
+      <h2 class="page-title">成品管理</h2>
+      <span class="count-text">共 ${fmt(outputs.length)} 筆，符合 ${fmt(hits.length)} 筆</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn-accent-outline" id="outImportBtn"
+        ${importBusy ? "disabled" : ""}>${importBusy ? "解析檔案中…" : "載入本機檔案（PDF、Excel）"}</button>
+      <button type="button" class="btn-accent" id="manualSavePdfBtn" style="padding-inline:16px"
+        ${outputState.busy ? "disabled" : ""}>${outputState.busy === "pdf" ? "保存中…" : "把目前草稿存為 PDF 成品"}</button>
+      <button type="button" class="btn-accent-outline" id="manualSaveExcelBtn"
+        ${outputState.busy ? "disabled" : ""}>${outputState.busy === "excel" ? "保存中…" : "把目前草稿存為 Excel 成品"}</button>
     </div>
-    <table>${colgroup}
-      <tr><th>項目</th><th>名稱</th><th>單位</th><th>數量</th><th>單價</th><th>總價</th><th>備註</th></tr>
-      ${contentRows.slice(0,26).map(rowHtml).join("")}
-    </table>
-    <div class="footer-block">
-      <div class="footer-line">總價 新台幣 百 拾 萬 千 百 拾 元正NT$</div>
-      <div class="footer-line">付款條件：${esc(f.paymentTerms)}</div>
-      <div class="footer-line">廠商報價：${esc(f.vendorQuote)}　負責人：${esc(f.responsible)}</div>
-      <div class="footer-line">地址：${esc(f.address)}　電話：${esc(f.footerPhone)}</div>
-    </div></div>`;
-}
-function buildPages(){
-  const detail = paginate(detailRows());
-  const all = [summaryRows(), ...detail];
-  return all.map((rows,i) => pageHtml(rows, i+1, all.length));
-}
-function scalePages(){
-  document.querySelectorAll(".page").forEach(p => {
-    const w = 612 * 96/72;
-    const s = Math.min(1, (innerWidth-24)/w);
-    p.style.transform = `scale(${s})`;
-    p.style.marginBottom = `${-(792*96/72)*(1-s)}px`;
+    <p class="desc">每次下載 PDF 或 Excel 會自動存一份到這裡；也可按上方按鈕把目前草稿存為成品留版（不下載）。要修改之前儲存的估價單，按該筆「載入修改」即可把產出當下的內容載回編輯畫面繼續改，修改後下載會產生新成品、原成品保留不覆寫。同名成品多次產出分開保留，重新整理後仍在。手邊既有的估價單 PDF／Excel 檔案（包含舊成品下載的檔案）可按「載入本機檔案」解析後載入編輯，單價預設保留原檔價格，可在編輯頁切換使用資料庫單價。</p>
+    <div class="manager-tools">
+      <input class="manager-input" id="outputSearch" type="search"
+        placeholder="搜尋工程名稱或檔名…" aria-label="搜尋成品"
+        value="${esc(outputState.kw)}">
+      <div class="segmented px16" role="group" aria-label="成品類型篩選">
+        ${[["", "全部"], ["pdf", "PDF"], ["excel", "Excel"]].map(([v, label]) =>
+          `<button type="button" data-outkind="${v}" aria-pressed="${outputState.kind === v}"
+            class="${outputState.kind === v ? "active" : ""}">${label}</button>`).join("")}
+      </div>
+    </div>
+    ${outputState.notice ? `<p class="notice" role="status">${esc(outputState.notice)}</p>` : ""}
+    ${outputState.loading
+      ? `<p class="desc" role="status">載入成品清單中…</p>`
+      : outputState.loadError
+        ? `<div class="empty-state">成品清單載入失敗。<br>
+             <button type="button" class="btn-secondary-text" id="outReload" style="margin-top:12px">重新載入</button></div>`
+        : hits.length === 0
+          ? `<div class="empty-state">${outputs.length === 0
+              ? "尚無成品。下載 PDF／Excel 後會自動存到這裡，或按上方按鈕把目前草稿存為成品。"
+              : "查無符合的成品，請調整搜尋或篩選。"}</div>`
+          : narrow
+            ? `<div class="cards">${hits.map(outputCardHtml).join("")}</div>`
+            : outputTableHtml(hits)}`;
+  bindSearchInput("outputSearch", (v) => {
+    outputState.kw = v;
+    drawOutputs();
+    const el = $("outputSearch");
+    el.focus(); el.setSelectionRange(el.value.length, el.value.length);
   });
+  $("tab-outputs").querySelectorAll("[data-outkind]").forEach((b) =>
+    b.onclick = () => { outputState.kind = b.dataset.outkind; drawOutputs(); });
+  $("outImportBtn").onclick = () => $("importFile").click();
+  $("manualSavePdfBtn").onclick = () => manualSaveOutput("pdf");
+  $("manualSaveExcelBtn").onclick = () => manualSaveOutput("excel");
+  const reload = $("outReload");
+  if(reload) reload.onclick = renderOutputs;
+  bindOutputActions();
 }
-const openPreview = () => {
-  $("appView").classList.add("hidden");
-  $("previewView").classList.remove("hidden");
-  $("pages").innerHTML = buildPages().join("");
-  scalePages();
-};
-$("previewBtn").onclick = openPreview;
-$("printPdfBtn").onclick = openPreview;
-$("backEditBtn").onclick = () => {
-  $("previewView").classList.add("hidden");
-  $("appView").classList.remove("hidden");
-};
-$("printBtn").onclick = () => window.print();
-addEventListener("resize", scalePages);
+function outputInfoHtml(o){
+  const size = o.file_size ? `${fmt(o.file_size)} bytes` : "（未記錄）";
+  return `<dl class="info-dl">
+    <dt>檔名</dt><dd>${esc(o.filename)}</dd>
+    <dt>工程名稱</dt><dd>${esc(o.project_name || "")}</dd>
+    <dt>發包單號</dt><dd>${esc(o.estimate_no || "")}</dd>
+    <dt>類型</dt><dd>${o.kind === "pdf" ? "PDF" : "Excel"}</dd>
+    <dt>總計金額</dt><dd>NT$ ${fmt(o.total)}</dd>
+    <dt>頁數</dt><dd>${o.pages ? o.pages + " 頁" : "—"}</dd>
+    <dt>檔案大小</dt><dd>${size}</dd>
+    <dt>產出時間</dt><dd>${fmtTime(o.created_at)}</dd>
+    <dt>草稿快照</dt><dd>${o.draft_snapshot ? "有（可載入修改）" : "無（只能重新下載）"}</dd>
+  </dl>`;
+}
+function outputActionsHtml(o, card){
+  const noSnap = !o.draft_snapshot;
+  const cls = card
+    ? {a: "act-accent", b: "act-border", d: "act-danger"}
+    : {a: "act-accent", b: "act-border", d: "act-danger"};
+  return `<button type="button" class="${cls.a}" data-loadout="${o.id}"
+      ${noSnap ? "disabled" : ""}>載入修改</button>
+    <button type="button" class="${cls.b}" data-redl="${o.id}"
+      ${outputState.busy === "redl:" + o.id ? "disabled" : ""}>${
+      outputState.busy === "redl:" + o.id ? "下載中…" : "重新下載"}</button>
+    <button type="button" class="${cls.b}" data-info="${o.id}">查看資訊</button>
+    <button type="button" class="${cls.d}" data-delout="${o.id}">刪除</button>
+    ${noSnap ? `<span class="muted" style="font-size:12px">舊成品無草稿資料，只能重新下載</span>` : ""}`;
+}
+function outputCardHtml(o){
+  return `<article class="item-card">
+    <p class="card-name"><span class="badge-kind">${o.kind === "pdf" ? "PDF" : "Excel"}</span>
+      ${esc(o.filename)}</p>
+    <dl class="card-amounts cols2">
+      <div><dt>工程名稱</dt><dd>${esc(o.project_name || "")}</dd></div>
+      <div><dt>發包單號</dt><dd>${esc(o.estimate_no || "")}</dd></div>
+      <div><dt>總計金額</dt><dd>NT$ ${fmt(o.total)}</dd></div>
+      <div><dt>頁數</dt><dd>${o.pages ? o.pages + " 頁" : "—"}</dd></div>
+      <div><dt>產出時間</dt><dd>${fmtTime(o.created_at)}</dd></div>
+    </dl>
+    <div class="card-actions">${outputActionsHtml(o, true)}</div>
+    ${outputState.infoId === o.id ? outputInfoHtml(o) : ""}
+  </article>`;
+}
+function outputTableHtml(hits){
+  return `<div class="table-wrap"><table class="manager-table">
+    <thead><tr><th>類型</th><th>檔名</th><th>工程名稱</th><th>發包單號</th>
+      <th class="right">總計金額</th><th class="right">頁數</th><th>產出時間</th><th>操作</th></tr></thead>
+    <tbody>${hits.map((o) => `<tr>
+      <td><span class="badge-kind">${o.kind === "pdf" ? "PDF" : "Excel"}</span></td>
+      <td>${esc(o.filename)}</td>
+      <td>${esc(o.project_name || "")}</td>
+      <td>${esc(o.estimate_no || "")}</td>
+      <td class="right num">NT$ ${fmt(o.total)}</td>
+      <td class="right num">${o.pages || "—"}</td>
+      <td>${fmtTime(o.created_at)}</td>
+      <td class="row-actions">${outputActionsHtml(o, false)}</td></tr>
+      ${outputState.infoId === o.id
+        ? `<tr><td colspan="8">${outputInfoHtml(o)}</td></tr>` : ""}`).join("")}
+    </tbody></table></div>`;
+}
+function bindOutputActions(){
+  $("tab-outputs").querySelectorAll("[data-loadout]").forEach((b) =>
+    b.onclick = () => {
+      const o = outputs.find((v) => v.id === b.dataset.loadout);
+      if(!o.draft_snapshot){
+        setSaveStatus(`成品「${o.filename}」沒有草稿資料，無法載入修改，只能重新下載。`);
+        return;
+      }
+      const doLoad = () => {
+        try{
+          draft = normalizeDraft(JSON.parse(JSON.stringify(o.draft_snapshot)));
+          preview = false; printNotice = "";
+          view = "estimate";
+          renderAll();
+          queueSave();
+          setSaveStatus(`已載入成品「${o.filename}」（${fmtTime(o.created_at)} 產出）到編輯畫面，可繼續修改；修改後下載會產生新成品，原成品保留不覆寫。`);
+        } catch(e){
+          setSaveStatus(`載入成品「${o.filename}」失敗，請再試一次。`);
+        }
+      };
+      if(draftHasContent(draft)){
+        askConfirm("載入修改",
+          `載入成品「${o.filename}」會覆蓋目前編輯中的草稿（頁首頁尾、明細、數量、備註與費率都會換成該成品產出當下的內容）。確定要載入嗎？`,
+          "確定載入", doLoad);
+      } else doLoad();
+    });
+  $("tab-outputs").querySelectorAll("[data-info]").forEach((b) =>
+    b.onclick = () => {
+      outputState.infoId = outputState.infoId === b.dataset.info ? null : b.dataset.info;
+      drawOutputs();
+    });
+  $("tab-outputs").querySelectorAll("[data-redl]").forEach((b) =>
+    b.onclick = async () => {
+      const o = outputs.find((v) => v.id === b.dataset.redl);
+      outputState.busy = "redl:" + o.id;
+      drawOutputs();
+      let ok = false;
+      if(o.storage_path){
+        const {data, error} = await sb.storage.from("finished-products")
+          .download(o.storage_path);
+        if(!error && data){ downloadBlob(data, o.filename); ok = true; }
+      }
+      outputState.busy = "";
+      outputState.notice = ok
+        ? `已重新下載：${o.filename}`
+        : `重新下載失敗：${o.filename}，請再試一次。`;
+      drawOutputs();
+    });
+  $("tab-outputs").querySelectorAll("[data-delout]").forEach((b) =>
+    b.onclick = () => {
+      const o = outputs.find((v) => v.id === b.dataset.delout);
+      askConfirm("刪除成品",
+        `確定要刪除成品「${o.filename}」（${o.kind === "pdf" ? "PDF" : "Excel"}，${fmtTime(o.created_at)} 產出）嗎？檔案本體與草稿快照將一併刪除，無法復原；同名的其他成品不受影響。`,
+        "確定刪除", async () => {
+          const {error} = await sb.from("finished_products").delete().eq("id", o.id);
+          if(error){
+            outputState.notice = `刪除失敗：${o.filename}，請再試一次。`;
+            drawOutputs();
+            return;
+          }
+          if(o.storage_path)
+            await sb.storage.from("finished-products").remove([o.storage_path]);
+          outputState.notice = `已刪除成品：${o.filename}`;
+          renderOutputs();
+        });
+    });
+}
+async function recordOutput(kind, filename, pages, blob){
+  const c = calc();
+  let storagePath = null;
+  if(blob){
+    const safe = filename.replace(/[^\w.\-]+/g, "_");
+    storagePath = `${user.id}/${crypto.randomUUID()}-${safe}`;
+    const {error: upErr} = await sb.storage.from("finished-products")
+      .upload(storagePath, blob, {contentType: blob.type, upsert: false});
+    if(upErr) return false;
+  }
+  const {error} = await sb.from("finished_products").insert({
+    owner: user.id, filename, project_name: draft.header.projectName,
+    estimate_no: draft.header.estimateNo, kind, total: c.total,
+    pages: pages || null, storage_path: storagePath,
+    draft_snapshot: JSON.parse(JSON.stringify(draft))});
+  if(error){
+    if(storagePath) await sb.storage.from("finished-products").remove([storagePath]);
+    return false;
+  }
+  if(view === "outputs") renderOutputs();
+  return true;
+}
+async function manualSaveOutput(kind){
+  if(outputState.busy) return;
+  const label = kind === "pdf" ? "PDF" : "Excel";
+  outputState.busy = kind;
+  outputState.notice = `正在把目前草稿存為 ${label} 成品…`;
+  drawOutputs();
+  try{
+    const {blob, filename, pages} = kind === "pdf"
+      ? await buildPdfBlob() : await buildExcelBlob();
+    const saved = await recordOutput(kind, filename, pages, blob);
+    if(!saved) throw new Error("save failed");
+    outputState.notice = kind === "pdf"
+      ? `已把目前草稿存為 PDF 成品：${filename}（共 ${pages} 頁，總計 NT$ ${fmt(calc().total)}）。`
+      : `已把目前草稿存為 Excel 成品：${filename}（總計 NT$ ${fmt(calc().total)}）。`;
+  } catch(e){
+    outputState.notice = `存為 ${label} 成品失敗，請再試一次。`;
+  } finally {
+    outputState.busy = "";
+    if(view === "outputs") renderOutputs();
+  }
+}
 
-function fileBase(){
-  const name = (draft.header.projectName||"").replace(/[/\\:*?"<>|\r\n]/g,"").trim();
-  return name ? `${name}_機械估價單` : "機械估價單";
+/* ---------- 輸出（Letter、37列、欄寬、列高20、標楷體；與預覽同一紙面模型） ---------- */
+function estimateFilename(ext){
+  const cleaned = (draft.header.projectName || "")
+    .replace(/[\/\\:*?"<>|\u0000-\u001f\u007f]/g, "").trim().replace(/[. ]+$/, "");
+  return cleaned ? `${cleaned}_機械估價單.${ext}` : `機械估價單.${ext}`;
 }
 function downloadBlob(blob, filename){
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = filename; a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
-$("downloadPdfBtn").onclick = async () => {
-  loading(true, "產生 PDF 中…");
+async function buildPdfBlob(){
+  const savedPreview = preview;
+  preview = true;
+  const pages = buildPages();
+  const holder = document.createElement("div");
+  holder.style.cssText = "position:absolute;left:-9999px;top:0;width:880px;background:#fff";
+  holder.innerHTML = pages.map((items, i) => pageHtml(items, i, pages.length)).join("");
+  preview = savedPreview;
+  holder.querySelectorAll(".page-sheet").forEach((el) => {
+    el.style.zoom = 1;
+    el.style.marginBottom = "0";
+    el.style.boxShadow = "none";
+  });
+  document.body.appendChild(holder);
   try{
-    document.querySelectorAll(".page").forEach(p=>{p.style.transform="none";p.style.marginBottom="0";});
     const {jsPDF} = window.jspdf;
-    const pdf = new jsPDF({unit:"pt", format:"letter", orientation:"portrait"});
-    const pages = document.querySelectorAll(".page");
-    for(let i=0;i<pages.length;i++){
-      const canvas = await html2canvas(pages[i], {scale:2, backgroundColor:"#ffffff"});
-      if(i>0) pdf.addPage("letter","portrait");
+    const pdf = new jsPDF({unit: "pt", format: "letter", orientation: "portrait"});
+    const pageEls = holder.querySelectorAll(".page-sheet");
+    for(let i = 0; i < pageEls.length; i++){
+      const canvas = await html2canvas(pageEls[i], {scale: 2, backgroundColor: "#ffffff"});
+      if(i > 0) pdf.addPage("letter", "portrait");
       pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, 612, 792);
     }
-    const filename = fileBase() + ".pdf";
-    downloadBlob(pdf.output("blob"), filename);
-    await recordOutput("pdf", filename, pages.length);
-    toast("PDF 已下載並存入成品管理");
-  }catch(err){ toast("PDF 產生失敗：" + err.message); }
-  loading(false); scalePages();
-};
-$("excelBtn").onclick = async () => {
-  loading(true, "產生 Excel 中…");
-  try{
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet("估價單明細", {
-      pageSetup:{paperSize:1, orientation:"portrait", fitToPage:false}});
-    COLS.forEach((w,i)=> ws.getColumn(i+1).width = w);
-    const thin = {style:"thin", color:{argb:"FF000000"}};
-    const border = {top:thin,left:thin,bottom:thin,right:thin};
-    const font = {name:"標楷體", size:11};
-    let rowNo = 0;
-    const addRow = (cells, opts={}) => {
-      rowNo++;
-      const row = ws.getRow(rowNo); row.height = 20;
-      cells.forEach((v,i) => {
-        const cell = row.getCell(i+1);
-        cell.value = v === "" ? null : v;
-        cell.font = font; cell.border = border;
-        cell.alignment = {vertical:"middle", wrapText:i===1||i===6,
-          horizontal:[0,2,3].includes(i)?"center":[4,5].includes(i)?"right":"left"};
-        if(opts.fill) cell.fill = {type:"pattern", pattern:"solid",
-          fgColor:{argb:"FFD9E1EC"}};
-        if(typeof v === "number" && i>=4) cell.numFmt = '#,##0';
-      });
-      return rowNo;
-    };
-    const h = draft.header, f = draft.footer;
-    const allPages = [summaryRows(), ...paginate(detailRows())];
-    allPages.forEach((content, pi) => {
-      const start = rowNo + 1;
-      addRow(["", h.company, "", "", "", "", h.plant]);
-      ws.mergeCells(start,2,start,6);
-      ws.getRow(start).getCell(2).font = {name:"標楷體", size:20};
-      ws.getRow(start).getCell(2).alignment = {horizontal:"center", vertical:"middle"};
-      addRow(["", "工程估價單", "", "", "", "", `第 ${pi+1} 頁 / 共 ${allPages.length} 頁`]);
-      ws.mergeCells(start+1,2,start+1,6);
-      ws.getRow(start+1).getCell(2).font = {name:"標楷體", size:16};
-      ws.getRow(start+1).getCell(2).alignment = {horizontal:"center", vertical:"middle"};
-      addRow(["發包單號", h.estimateNo, "設計者", h.designer, "預定開工", "", h.startDate]);
-      addRow(["工程名稱", h.projectName, "", "", "預定完工", "", h.finishDate]);
-      ws.mergeCells(start+3,2,start+3,4);
-      addRow(["工程地點", h.location, "", "", "電話", "", h.phone]);
-      ws.mergeCells(start+4,2,start+4,4);
-      addRow(["日期", h.date, "", "", "", "", ""]);
-      addRow(["項目","名稱","單位","數量","單價","總價","備註"]);
-      content.slice(0,26).forEach(r => {
-        if(r.note !== undefined){
-          const rn = addRow([r.note,"","","","","",""], {fill:true});
-          ws.mergeCells(rn,1,rn,2);
-          const cell = ws.getRow(rn).getCell(1);
-          cell.alignment = {horizontal:"left", vertical:"middle"};
-          if(r.noteIndex>0) cell.border = {...border, top:{style:null}};
-          if(r.noteIndex<2) cell.border = {...cell.border, bottom:{style:null}};
-        } else if(r.blankTotal){
-          addRow(["","以 下 空 白","","","總計",calc().total,"一+二+三+四"]);
-        } else {
-          const cells = r.cells.map((v,i) =>
-            (i===3||i===4||i===5) && v!=="" && !isNaN(String(v).replace(/,/g,""))
-              ? Number(String(v).replace(/,/g,"")) : v);
-          const rn = addRow(cells);
-          if(typeof cells[3]==="number" && typeof cells[4]==="number")
-            ws.getRow(rn).getCell(6).value =
-              {formula:`ROUND(D${rn}*E${rn},0)`, result:cells[5]};
-        }
-      });
-      addRow(["總價 新台幣 百 拾 萬 千 百 拾 元正NT$","","","","","",""]);
-      ws.mergeCells(rowNo,1,rowNo,7);
-      addRow([`付款條件：${f.paymentTerms}`,"","","","","",""]);
-      ws.mergeCells(rowNo,1,rowNo,7);
-      addRow([`廠商報價：${f.vendorQuote}　負責人：${f.responsible}`,"","","","","",""]);
-      ws.mergeCells(rowNo,1,rowNo,7);
-      addRow([`地址：${f.address}　電話：${f.footerPhone}`,"","","","","",""]);
-      ws.mergeCells(rowNo,1,rowNo,7);
-      if(pi < allPages.length-1) ws.rowBreaks.push({id:rowNo, man:1});
-    });
+    /* 隱形文字層（不影響視覺格式）：讓下載的 PDF 之後可再載入編輯 */
     try{
-      const img = Uint8Array.from(atob(window.LOGO_DATA_URI.split(",")[1]), c=>c.charCodeAt(0)).buffer;
-      const imgId = wb.addImage({buffer:img, extension:"png"});
-      ws.addImage(imgId, {tl:{col:0,row:0}, ext:{width:34,height:34}});
-    }catch(e){ /* logo 失敗不擋輸出 */ }
-    const buf = await wb.xlsx.writeBuffer();
-    const filename = fileBase() + ".xlsx";
-    downloadBlob(new Blob([buf],
-      {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), filename);
-    await recordOutput("excel", filename, allPages.length);
-    toast("Excel 已下載並存入成品管理");
-  }catch(err){ toast("Excel 產生失敗：" + err.message); }
-  loading(false);
+      const payload = btoa(unescape(encodeURIComponent(JSON.stringify(draft))));
+      pdf.setPage(1);
+      pdf.setFontSize(4);
+      for(let i = 0; i < payload.length; i += 180)
+        pdf.text("MEPWA1:" + payload.slice(i, i + 180), 2, 6 + (i / 180) * 5,
+          {renderingMode: "invisible"});
+    } catch(e){ /* 文字層失敗不擋下載 */ }
+    return {blob: pdf.output("blob"), filename: estimateFilename("pdf"),
+            pages: pageEls.length};
+  } finally {
+    holder.remove();
+  }
+}
+async function downloadPdf(){
+  if(pdfBusy) return;
+  pdfBusy = true;
+  printNotice = "正在產生 PDF…";
+  renderToolbar();
+  renderInfoBar(buildPages().length);
+  try{
+    const {blob, filename, pages} = await buildPdfBlob();
+    downloadBlob(blob, filename);
+    const saved = await recordOutput("pdf", filename, pages, blob);
+    printNotice = saved
+      ? `PDF 已下載：${filename}（共 ${pages} 頁，Letter 直式），並已存入成品管理。`
+      : `PDF 已下載：${filename}（共 ${pages} 頁，Letter 直式）；存入成品管理失敗，請稍後再試。`;
+  } catch(e){
+    printNotice = "PDF 產生失敗，請改按「列印」並在列印對話框選擇「另存為 PDF」。";
+  } finally {
+    pdfBusy = false;
+    renderEstimate();
+  }
+}
+async function buildExcelBlob(){
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("估價單明細", {
+    pageSetup: {paperSize: 1, orientation: "portrait", fitToPage: false}});
+  COLS.forEach((w, i) => ws.getColumn(i + 1).width = w);
+  const thin = {style: "thin", color: {argb: "FF000000"}};
+  const border = {top: thin, left: thin, bottom: thin, right: thin};
+  const font = {name: "標楷體", size: 12};
+  let rowNo = 0;
+  const addRow = (cells, opts) => {
+    opts = opts || {};
+    rowNo++;
+    const row = ws.getRow(rowNo);
+    row.height = 20;
+    cells.forEach((v, i) => {
+      const cell = row.getCell(i + 1);
+      cell.value = v === "" || v === undefined ? null : v;
+      cell.font = font;
+      cell.border = border;
+      cell.alignment = {vertical: "middle", wrapText: i === 1 || i === 6,
+        horizontal: [0, 2, 3].includes(i) ? "center" : [4, 5].includes(i) ? "right" : "left"};
+      if(opts.fill) cell.fill = {type: "pattern", pattern: "solid",
+        fgColor: {argb: "FFD9E1EC"}};
+      if(typeof v === "number" && i >= 4) cell.numFmt = "#,##0";
+    });
+    return rowNo;
+  };
+  const h = draft.header, f = draft.footer;
+  const savedPreview = preview;
+  preview = true;
+  const allPages = buildPages();
+  preview = savedPreview;
+  const fmtD = (s) => String(s || "").split("-").join("/");
+  allPages.forEach((items, pi) => {
+    const start = rowNo + 1;
+    addRow(["", h.company, "", "", "", "", h.plant]);
+    ws.mergeCells(start, 2, start, 6);
+    ws.getRow(start).getCell(2).font = {name: "標楷體", size: 20};
+    ws.getRow(start).getCell(2).alignment = {horizontal: "center", vertical: "middle"};
+    addRow(["", "工程估價單", "", "", "", "", `第 ${pi + 1} 頁 / 共 ${allPages.length} 頁`]);
+    ws.mergeCells(start + 1, 2, start + 1, 6);
+    ws.getRow(start + 1).getCell(2).font = {name: "標楷體", size: 16};
+    ws.getRow(start + 1).getCell(2).alignment = {horizontal: "center", vertical: "middle"};
+    addRow(["發包單號:", h.estimateNo, "設計:", h.designer, "預計開工日:", "", fmtD(h.startDate)]);
+    addRow(["工程名稱:", h.projectName, "", "", "預計完工日:", "", fmtD(h.finishDate)]);
+    ws.mergeCells(start + 3, 2, start + 3, 4);
+    addRow(["工程地點:", h.location, "", "", "TEL:", h.phone, `日期:${fmtD(h.date)}`]);
+    ws.mergeCells(start + 4, 2, start + 4, 4);
+    addRow(["項目", "名稱", "單位", "數量", "單價", "總價", "備註"]);
+    const contentRows = [];
+    for(const it of items) for(const cells of it.cells) contentRows.push(cells);
+    while(contentRows.length < PAGE_CONTENT_ROWS)
+      contentRows.push([{text: ""}, {text: ""}, {text: ""}, {text: ""},
+                        {text: ""}, {text: ""}, {text: ""}]);
+    for(const cells of contentRows.slice(0, PAGE_CONTENT_ROWS)){
+      const first = cells[0] || {text: ""};
+      if(first.colSpan === 2 && first.grey){
+        const rn = addRow([first.text, "", "", "", "", "", ""], {fill: true});
+        ws.mergeCells(rn, 1, rn, 2);
+        const cell = ws.getRow(rn).getCell(1);
+        cell.alignment = {horizontal: "left", vertical: "middle"};
+        if(first.noTopBorder) cell.border = {...border, top: {style: null}};
+        if(first.noBottomBorder)
+          cell.border = {...cell.border, bottom: {style: null}};
+        continue;
+      }
+      const values = [];
+      for(let i = 0; i < 7; i++){
+        const c = cells[i] || {text: ""};
+        let v = c.text ?? "";
+        if((i === 3 || i === 4 || i === 5) && v !== "" &&
+           !isNaN(String(v).replace(/,/g, "")))
+          v = Number(String(v).replace(/,/g, ""));
+        values.push(v);
+      }
+      const rn = addRow(values);
+      cells.forEach((c, i) => {
+        if(c && c.align)
+          ws.getRow(rn).getCell(i + 1).alignment = {
+            vertical: "middle", wrapText: i === 1 || i === 6,
+            horizontal: c.align};
+      });
+      if(typeof values[3] === "number" && typeof values[4] === "number" &&
+         typeof values[5] === "number")
+        ws.getRow(rn).getCell(6).value =
+          {formula: `ROUND(D${rn}*E${rn},0)`, result: values[5]};
+    }
+    const totalRn = addRow(["總價 新台幣 百 拾 萬 千 百 拾 元正NT$", "", "", "", "", "", ""]);
+    ws.mergeCells(totalRn, 1, totalRn, 4);
+    addRow([`付款辦法:${f.paymentTerms}`, "", "", "", "", "", ""]);
+    ws.mergeCells(rowNo, 1, rowNo, 7);
+    addRow([`廠商報價:${f.vendorQuote}　負責人:${f.responsible}`, "", "", "", "", "", ""]);
+    ws.mergeCells(rowNo, 1, rowNo, 7);
+    addRow([`地址:${f.address}　電話:${f.footerPhone}`, "", "", "", "", "", ""]);
+    ws.mergeCells(rowNo, 1, rowNo, 7);
+    if(pi < allPages.length - 1) ws.rowBreaks.push({id: rowNo, man: 1});
+  });
+  try{
+    const img = Uint8Array.from(atob(window.LOGO_DATA_URI.split(",")[1]),
+      (c) => c.charCodeAt(0)).buffer;
+    const imgId = wb.addImage({buffer: img, extension: "png"});
+    ws.addImage(imgId, {tl: {col: 0, row: 0}, ext: {width: 37, height: 37}});
+  } catch(e){ /* logo 失敗不擋輸出 */ }
+  const buf = await wb.xlsx.writeBuffer();
+  return {blob: new Blob([buf],
+      {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),
+    filename: estimateFilename("xlsx"), pages: allPages.length};
+}
+async function downloadExcel(){
+  if(excelBusy) return;
+  excelBusy = true;
+  renderToolbar();
+  try{
+    const {blob, filename, pages} = await buildExcelBlob();
+    downloadBlob(blob, filename);
+    const saved = await recordOutput("excel", filename, pages, blob);
+    const message = saved
+      ? `Excel 已下載：${filename}（只有「估價單明細」工作表，公式可再編輯重算），並已存入成品管理。`
+      : `Excel 已下載：${filename}（只有「估價單明細」工作表，公式可再編輯重算）；存入成品管理失敗，請稍後再試。`;
+    printNotice = message;
+    if(!preview) setSaveStatus(message);
+  } catch(e){
+    printNotice = "Excel 產生失敗，請再試一次。";
+    if(!preview) setSaveStatus("Excel 產生失敗，請再試一次");
+  } finally {
+    excelBusy = false;
+    if(view === "estimate") renderEstimate();
+    else renderToolbar();
+  }
+}
+
+/* ---------- 載入本機 PDF / Excel 編輯 ---------- */
+const impNum = (v) => {
+  if(typeof v === "number") return v;
+  const s = String(v ?? "").replace(/,/g,"").trim();
+  if(s === "") return null;
+  const n = Number(s);
+  return isNaN(n) ? null : n;
+};
+const impStr = (v) => v == null ? "" : String(v).trim();
+function impDate(v){
+  if(v instanceof Date && !isNaN(v)) return v.toISOString().slice(0,10);
+  const s = impStr(v);
+  const m = s.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  if(m) return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
+  return s;
+}
+function parseEstimateRows(allRows){
+  const rows = allRows.map(r => {
+    const a = Array.isArray(r) ? r.slice(0,7) : [r];
+    while(a.length < 7) a.push("");
+    return a;
+  }).filter(r => r.some(c => impStr(c) !== ""));
+  if(!rows.length) throw new Error("檔案沒有可解析的內容");
+  const d = defaultDraft();
+  d.header = {company:"",plant:"",estimateNo:"",designer:"",startDate:"",
+    projectName:"",finishDate:"",location:"",phone:"",date:""};
+  d.footer = {paymentTerms:"",vendorQuote:"",responsible:"",address:"",footerPhone:""};
+  d.miscLabor = "";
+  const setH = (k,v) => { if(v && !d.header[k]) d.header[k] = v; };
+  const setF = (k,v) => { if(v && !d.footer[k]) d.footer[k] = v; };
+  let seenHeaderRow = false;
+  rows.forEach((r, ri) => {
+    const cells = r.map(impStr);
+    if(cells[0] === "項目" && cells[1] === "名稱") seenHeaderRow = true;
+    if(cells.some(c => c === "工程估價單") && ri > 0){
+      const prev = rows[ri-1].map(impStr).filter(Boolean)
+        .sort((a,b)=>b.length-a.length)[0] || "";
+      if(prev && !/項目|名稱/.test(prev)){
+        const m = prev.match(/^(.*?)[\s　]+(\S+廠)$/);
+        if(m){ setH("company", m[1].trim()); setH("plant", m[2].trim()); }
+        else setH("company", prev);
+      }
+    }
+    cells.forEach((c, ci) => {
+      if(!c) return;
+      const next = cells.slice(ci+1).find(x=>x) || "";
+      const grab = (re) => { const m = c.match(re); return m ? (m[1].trim() || next) : null; };
+      let v;
+      if((v = grab(/^發包單號[:：]?\s*(.*)$/)) !== null) setH("estimateNo", v);
+      else if((v = grab(/^設計(?:者)?[:：]?\s*(.*)$/)) !== null) setH("designer", v);
+      else if((v = grab(/^工程名稱[:：]?\s*(.*)$/)) !== null) setH("projectName", v);
+      else if((v = grab(/^工程地點[:：]?\s*(.*)$/)) !== null) setH("location", v);
+      else if((v = grab(/^(?:預定開工|預計開工日?)[:：]?\s*(.*)$/)) !== null) setH("startDate", impDate(v));
+      else if((v = grab(/^(?:預定完工|預計完工日?)[:：]?\s*(.*)$/)) !== null) setH("finishDate", impDate(v));
+      else if((v = grab(/^TEL[:：]?\s*(.*)$/i)) !== null) setH("phone", v);
+      else if((v = grab(/^日期[:：]?\s*(.*)$/)) !== null) setH("date", impDate(v));
+      else if((v = grab(/^付款(?:辦法|條件)[:：]?\s*(.*)$/)) !== null) setF("paymentTerms", v);
+      else if(c.startsWith("廠商報價")){
+        const m = c.match(/^廠商報價[:：]?\s*(.*?)(?:[　\s]+負責人[:：]?\s*(.*))?$/);
+        if(m){ setF("vendorQuote", m[1].trim()); if(m[2]) setF("responsible", m[2].trim()); }
+      }
+      else if((v = grab(/^負責人[:：]?\s*(.*)$/)) !== null) setF("responsible", v);
+      else if(c.startsWith("地址")){
+        const m = c.match(/^地址[:：]?\s*(.*?)(?:[　\s]+電話[:：]?\s*(.*))?$/);
+        if(m){ setF("address", m[1].trim()); if(m[2]) setF("footerPhone", m[2].trim()); }
+      }
+      else if((v = grab(/^電話[:：]?\s*(.*)$/)) !== null){
+        if(!seenHeaderRow) setH("phone", v); else setF("footerPhone", v);
+      }
+    });
+  });
+  /* 依「項目/名稱」表頭切頁，跳過彙總頁（壹）與重複頁首頁尾 */
+  const chunks = []; let cur = [];
+  for(const r of rows){
+    const cells = r.map(impStr);
+    if(cells[0] === "項目" && cells[1] === "名稱"){
+      if(cur.length) chunks.push(cur);
+      cur = []; continue;
+    }
+    cur.push(r);
+  }
+  if(cur.length) chunks.push(cur);
+  const material = [], labor = [];
+  let mode = null;
+  const rateFrom = (r) => {
+    const m = impStr(r[6]).match(/([\d.]+)\s*%/);
+    if(m) return Number(m[1]) / 100;
+    const n = impNum(r[6]);
+    return (n !== null && n > 0 && n < 1) ? n : null;
+  };
+  for(const chunk of chunks){
+    for(const r of chunk){
+      const item = impStr(r[0]), name = impStr(r[1]).replace(/[:;：；]$/,"");
+      if(!name) continue;
+      if(item === "壹"){ mode = "summary"; continue; }
+      /* 彙總頁的一～四是金額列（式＋單價），明細頁是空的章節列 */
+      const isAmountSection = impStr(r[2]) === "式" && impNum(r[4]) !== null;
+      if(name.startsWith("發包材料")){
+        mode = isAmountSection ? "summary" : "material"; continue; }
+      if(name.startsWith("發包工資")){
+        mode = isAmountSection ? "summary" : "labor"; continue; }
+      if(name.startsWith("職業安全衛生費")){ mode = "safety";
+        const rate = rateFrom(r); if(rate !== null) d.rates.safety = rate; continue; }
+      if(name.startsWith("管理利潤")){ mode = "done";
+        const rate = rateFrom(r); if(rate !== null) d.rates.management = rate; continue; }
+      if(/^[雜\u96f6].材料$/.test(name)){ const rate = rateFrom(r);
+        if(rate !== null) d.rates.misc = rate; continue; }
+      if(name === "零星工程"){ const p = impNum(r[4]);
+        if(p !== null) d.miscLabor = String(p); continue; }
+      if(name === "環安衛費用"){ const rate = rateFrom(r);
+        if(rate !== null) d.rates.safety = rate; continue; }
+      if(/^(小計|總計|以\s*下\s*空\s*白|總價|付款|廠商報價|地址|負責人|電話)/.test(name)) continue;
+      if(name.startsWith("（以上報價") || name.startsWith("全防護措施") ||
+         name.startsWith("間加班費用") || name.startsWith("（含工安")) continue;
+      if(mode !== "material" && mode !== "labor") continue;
+      const qty = impNum(r[3]), price = impNum(r[4]);
+      if(qty === null && price === null) continue;
+      const row = {name:name, unit:impStr(r[2]), price:price ?? 0,
+        qty:qty === null ? "" : qty, remark:impStr(r[6]), category:"",
+        origPrice:price ?? 0, dbPrice:null};
+      (mode === "material" ? material : labor).push(row);
+    }
+  }
+  if(!material.length && !labor.length)
+    throw new Error("找不到估價明細列（發包材料／發包工資），請確認是估價單檔案");
+  d.materialRows = material.length ? material : [blankRow()];
+  d.laborRows = labor.length ? labor : [blankRow()];
+  return d;
+}
+function matchDatabasePrices(d){
+  let unmatched = 0;
+  const match = (kind, rows) => rows.forEach(r => {
+    if(!r.name) return;
+    const hit = catalog[kind].find(x => x.name === r.name && x.unit === r.unit)
+      || catalog[kind].find(x => x.name === r.name);
+    r.origPrice = Number(r.price) || 0;
+    r.dbPrice = hit ? Number(hit.price) : null;
+    if(hit) r.category = hit.category;
+    else unmatched++;
+  });
+  match("material", d.materialRows); match("labor", d.laborRows);
+  return unmatched;
+}
+async function parseExcelFile(file){
+  if(typeof XLSX === "undefined") throw new Error("Excel 解析函式庫未載入");
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, {type:"array", cellDates:true});
+  let sheetName = wb.SheetNames.find(n => n.includes("估價單明細"));
+  if(!sheetName){
+    sheetName = wb.SheetNames.find(n => {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[n], {header:1, defval:""});
+      return rows.some(r => r.some(c => impStr(c).startsWith("發包材料")));
+    });
+  }
+  if(!sheetName) throw new Error("找不到「估價單明細」工作表");
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName],
+    {header:1, defval:"", raw:true});
+  return parseEstimateRows(rows);
+}
+async function parsePdfFile(file){
+  if(typeof pdfjsLib === "undefined") throw new Error("PDF 解析函式庫未載入");
+  if(!pdfjsLib.GlobalWorkerOptions.workerSrc)
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
+  const buf = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({data:buf}).promise;
+  const allRows = []; let textLen = 0; const chunks = [];
+  for(let p=1; p<=pdf.numPages; p++){
+    const page = await pdf.getPage(p);
+    const tc = await page.getTextContent();
+    const items = tc.items.filter(i => i.str && i.str.trim());
+    items.forEach(i => { textLen += i.str.length;
+      if(i.str.startsWith("MEPWA1:")) chunks.push(i.str.slice(7)); });
+    if(chunks.length) continue;
+    const lines = [];
+    for(const i of items){
+      const y = i.transform[5];
+      let line = lines.find(l => Math.abs(l.y - y) <= 2);
+      if(!line){ line = {y, items:[]}; lines.push(line); }
+      line.items.push({x:i.transform[4], str:i.str});
+    }
+    lines.sort((a,b)=>b.y-a.y);
+    lines.forEach(l => l.items.sort((a,b)=>a.x-b.x));
+    const joinItems = (items) => items.reduce((s,i) => {
+      const t = i.str.trim(); if(!t) return s;
+      if(!s) return t;
+      return s + (/[A-Za-z0-9]$/.test(s) && /^[A-Za-z0-9]/.test(t) ? " " : "") + t;
+    }, "");
+    const headLine = lines.find(l => {
+      const t = joinItems(l.items);
+      return t.includes("項目") && t.includes("名稱") && t.includes("單位");
+    });
+    if(!headLine){
+      lines.forEach(l => allRows.push(["", joinItems(l.items)]));
+      continue;
+    }
+    /* 欄界依凍結欄寬比例推算（表頭文字置中，x 不對齊欄位） */
+    const pageWidth = page.getViewport({scale:1}).width;
+    const left = Math.min(...headLine.items.map(i=>i.x)) - 4;
+    const width = pageWidth - left * 2;
+    const totalCol = COLS.reduce((a,b)=>a+b,0);
+    let acc = 0;
+    const bounds = COLS.map((w,i) => {
+      const b = i===0 ? -Infinity : left + width * acc / totalCol;
+      acc += w; return b;
+    });
+    for(const l of lines){
+      const cells = ["","","","","","",""];
+      for(const it of l.items){
+        let col = 0;
+        for(let i=1;i<7;i++) if(bounds[i] !== null && it.x >= bounds[i]) col = i;
+        const t = it.str.trim(); if(!t) continue;
+        cells[col] = cells[col]
+          ? cells[col] + (/[A-Za-z0-9]$/.test(cells[col]) && /^[A-Za-z0-9]/.test(t) ? " " : "") + t
+          : t;
+      }
+      allRows.push(cells);
+    }
+  }
+  if(chunks.length){
+    try{
+      const json = decodeURIComponent(escape(atob(chunks.join(""))));
+      const d = normalizeDraft(JSON.parse(json));
+      return d;
+    }catch(e){ /* 文字層損壞時改走一般解析 */ }
+  }
+  if(textLen < 50)
+    throw new Error("這份 PDF 沒有文字層（圖片型／掃描檔），無法解析。請改用新版下載的 PDF 或 Excel 檔。");
+  return parseEstimateRows(allRows);
+}
+function previewImport(d, filename, unmatched){
+  const matched = [...d.materialRows, ...d.laborRows]
+    .filter((r) => r.name && r.dbPrice !== null && r.dbPrice !== undefined).length;
+  const saved = draft;
+  draft = d;
+  const total = calc().total;
+  draft = saved;
+  const ext = filename.split(".").pop().toUpperCase();
+  openModal(`<div class="modal-card w-lg scroll-modal" role="dialog" aria-modal="true"
+      aria-label="載入本機檔案預覽">
+    <h2>載入本機檔案預覽</h2>
+    <p class="modal-body" style="word-break:break-all">${esc(filename)}（${esc(ext)}）</p>
+    <dl class="import-dl">
+      <dt>工程名稱</dt><dd>${esc(d.header.projectName || "（空白）")}</dd>
+      <dt>發包單號</dt><dd>${esc(d.header.estimateNo || "（空白）")}</dd>
+      <dt>材料明細</dt><dd>${d.materialRows.length} 列</dd>
+      <dt>工資明細</dt><dd>${d.laborRows.length} 列</dd>
+      <dt>零星工程</dt><dd>${d.miscLabor ? `NT$ ${fmt(Number(d.miscLabor))}` : "（無）"}</dd>
+      <dt>費率</dt><dd>零星材料 ${Math.round(d.rates.misc * 100)}%、環安衛 ${Math.round(d.rates.safety * 100)}%、管理利潤/工程保險 ${Math.round(d.rates.management * 100)}%</dd>
+      <dt>原檔總計</dt><dd>（檔案未標示）</dd>
+      <dt>載入後總計</dt><dd><strong>NT$ ${fmt(total)}</strong>（保留原檔單價計算）</dd>
+      <dt>資料庫對應</dt><dd>${matched} 列對應到資料庫、${unmatched} 列資料庫無此項；載入後可用「使用資料庫單價」切換，對不到的列維持原檔單價。</dd>
+    </dl>
+    ${draftHasContent(draft)
+      ? `<p class="import-cover" role="alert">目前草稿已有內容，確認載入會覆蓋目前草稿（頁首頁尾、明細、數量、備註與費率）。</p>` : ""}
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary-text" id="importNo">取消</button>
+      <button type="button" class="btn-confirm-accent" id="importYes">確認載入</button>
+    </div></div>`);
+  $("importNo").onclick = closeModal;
+  $("importYes").onclick = () => {
+    draft = d;
+    draft.imported = true;
+    draft.importedFrom = filename;
+    draft.priceMode = "original";
+    preview = false; printNotice = "";
+    view = "estimate";
+    closeModal();
+    renderAll();
+    queueSave();
+    setSaveStatus(`已載入本機檔案「${filename}」：材料 ${d.materialRows.length} 列、工資 ${d.laborRows.length} 列，單價保留原檔價格（資料庫對應 ${matched} 列、無此項 ${unmatched} 列），可繼續修改。`);
+  };
+}
+function switchPriceMode(mode){
+  if(!draft.importedFrom || draft.priceMode === mode) return;
+  draft.priceMode = mode;
+  for(const [kind, rows] of [["material", draft.materialRows], ["labor", draft.laborRows]]){
+    for(const r of rows){
+      if(!r.name || r.origPrice === undefined) continue;
+      const hit = catalog[kind].find((x) => x.name === r.name && x.unit === r.unit)
+        || catalog[kind].find((x) => x.name === r.name);
+      r.dbPrice = hit ? Number(hit.price) : null;
+      r.price = mode === "database" && hit ? Number(hit.price) : r.origPrice;
+    }
+  }
+  const {matched, unmatched} = priceModeCounts();
+  renderEstimate();
+  queueSave();
+  setSaveStatus(mode === "database"
+    ? `已切換為使用資料庫單價：${matched} 列改為資料庫現價，${unmatched} 列資料庫無此項維持原檔單價，總計即時重算。`
+    : `已切回原檔單價：${matched + unmatched} 列恢復原檔價格，總計即時重算。`);
+}
+$("importFile").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if(!file || importBusy) return;
+  importBusy = true;
+  renderToolbar();
+  if(view === "outputs") drawOutputs();
+  try{
+    const ext = file.name.split(".").pop().toLowerCase();
+    let d;
+    if(ext === "xlsx" || ext === "xls") d = await parseExcelFile(file);
+    else if(ext === "pdf") d = await parsePdfFile(file);
+    else throw new Error("只支援 .xlsx／.xls／.pdf");
+    const unmatched = matchDatabasePrices(d);
+    previewImport(d, file.name, unmatched);
+  } catch(err){
+    openModal(`<div class="modal-card w-md" role="alertdialog" aria-modal="true"
+        aria-label="載入本機檔案失敗">
+      <h2>載入本機檔案失敗</h2>
+      <p class="modal-body" role="alert">${esc(err.message || String(err))}</p>
+      <p class="modal-body">目前草稿未被更動。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn-confirm-accent" id="importErrOk">知道了</button>
+      </div></div>`);
+    $("importErrOk").onclick = closeModal;
+  } finally {
+    importBusy = false;
+    renderToolbar();
+    if(view === "outputs") drawOutputs();
+  }
 };
 
 /* ---------- 啟動 ---------- */
 document.getElementById("authLogo").src = window.LOGO_DATA_URI;
-const _sl=document.getElementById("sheetLogo"); if(_sl) _sl.src = window.LOGO_DATA_URI;
-if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+if("serviceWorker" in navigator)
+  navigator.serviceWorker.register("sw.js").catch(() => {});
 (async () => {
   const {data} = await sb.auth.getSession();
   if(data.session){ user = data.session.user; enterApp(); }
   else { loading(false); $("authView").classList.remove("hidden"); }
 })();
-
-const _msP=document.getElementById("manualSavePdfBtn");
-if(_msP) _msP.onclick=()=>{ document.querySelector('[data-tab="estimate"]').click(); openPreview(); };
-const _msE=document.getElementById("manualSaveExcelBtn");
-if(_msE) _msE.onclick=()=>$("excelBtn").click();
