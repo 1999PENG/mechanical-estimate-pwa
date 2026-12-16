@@ -22,10 +22,10 @@ const saveTimers = {draft: null, catalog: null, equipment: null};
 
 const EQUIP_FEE_NAMES = ["鷹架搭設", "堆高機", "吊車費用", "高空作業車費用"];
 const WORK_TYPE_MAP = {
-  "新增安裝": {projectSuffix: "安裝工程", laborName: "設備安裝", rowSuffix: "安裝"},
-  "更換": {projectSuffix: "更換工程", laborName: "設備更換", rowSuffix: "更換"},
-  "拆除": {projectSuffix: "拆除工程", laborName: "設備拆除", rowSuffix: "拆除"},
-  "維修拆裝": {projectSuffix: "維修拆裝工程", laborName: "設備拆裝", rowSuffix: "拆裝"},
+  "新增安裝": {laborName: "設備安裝", rowSuffix: "安裝"},
+  "更換": {laborName: "設備更換", rowSuffix: "更換"},
+  "拆除": {laborName: "設備拆除", rowSuffix: "拆除"},
+  "維修拆裝": {laborName: "設備拆裝", rowSuffix: "拆裝"},
 };
 const WORK_TYPES = Object.keys(WORK_TYPE_MAP);
 const NOTE_LINES = ["（以上報價需包含工具準備、配合試車、安",
@@ -827,7 +827,7 @@ function renderEquipBar(){
     };
   } else {
     bar.innerHTML = `<div class="equip-bar" aria-label="選設備">
-      <span class="equip-text">機械工程估價：先選設備＋工作類型（新增安裝／更換／拆除／維修拆裝），工程名稱自動帶入；設備本體廠內提供，不列採購價。</span>
+      <span class="equip-text">機械工程估價：先選設備＋工作類型（新增安裝／更換／拆除／維修拆裝）；工程名稱請自行填寫；設備本體廠內提供，不列採購價。</span>
       <button type="button" class="btn-accent" id="pickEquipBtn">選設備</button>
     </div>`;
     $("pickEquipBtn").onclick = openEquipmentPicker;
@@ -853,7 +853,7 @@ function renderInfoBar(pagesCount){
   const helpBtn = $("helpBtn");
   if(helpBtn) helpBtn.onclick = () => { showHelp = !showHelp; renderEstimate(); };
   $("helpPanel").innerHTML = (!preview && showHelp)
-    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註、費率與頁首頁尾欄位；零星材料與零星工程皆以明細合計×費率計算，費率可直接在備註欄修改。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型帶入工程名稱，並一鍵加入拆裝工資列（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
+    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註、費率與頁首頁尾欄位；零星材料與零星工程皆以明細合計×費率計算，費率可直接在備註欄修改。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型（工程名稱自行填寫，不會自動帶入），並一鍵加入拆裝工資列（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
     : "";
   const notice = $("previewNotice");
   if(preview){
@@ -1363,7 +1363,7 @@ function openEquipmentPicker(){
   openModal(`<div class="modal-card w-xl picker-card" role="dialog" aria-modal="true" aria-label="選設備">
     <div class="picker-head"><h2>選設備</h2>
       <button type="button" id="peClose">關閉 ✕</button></div>
-    <p class="picker-desc">選一台設備＋工作類型，工程名稱自動帶入；設備本體廠內提供，不列採購價。</p>
+    <p class="picker-desc">選一台設備＋工作類型；工程名稱請自行填寫，選設備不會帶入或覆寫；設備本體廠內提供，不列採購價。</p>
     <div style="margin-top:12px"><input class="manager-input" id="peSearch"
       placeholder="搜尋設備名稱、別名或廠內編號…" aria-label="搜尋設備"></div>
     <div class="picker-filters">
@@ -1390,7 +1390,7 @@ function openEquipmentPicker(){
     <p class="picker-chosen" id="peChosen" role="status"></p>
     <div class="picker-actions">
       <button type="button" class="btn-secondary-text" id="peCancel">取消</button>
-      <button type="button" class="btn-accent" id="peConfirm">帶入工程名稱</button>
+      <button type="button" class="btn-accent" id="peConfirm">確定選設備</button>
     </div></div>`, "drawer");
   const draw = () => {
     const hits = filterEquipment(equipment, $("peSearch").value,
@@ -1412,7 +1412,7 @@ function openEquipmentPicker(){
     const confirmBtn = $("peConfirm");
     confirmBtn.disabled = !chosen;
     $("peChosen").textContent = chosen
-      ? `${chosen.area} ＞ ${chosen.subsystem || ""} ＞ ${chosen.name.replaceAll("輥", "轆")}；工程名稱自動帶入：${chosen.name.replaceAll("輥", "轆")}${WORK_TYPE_MAP[workType].projectSuffix}`
+      ? `${chosen.area} ＞ ${chosen.subsystem || ""} ＞ ${chosen.name.replaceAll("輥", "轆")}・${workType}；工資列名稱：${chosen.name.replaceAll("輥", "轆")}${WORK_TYPE_MAP[workType].rowSuffix}；工程名稱請自行填寫`
       : "尚未選設備，請在上方清單點選一台。";
   };
   ["peSearch", "peArea", "peSystem", "peTag"].forEach((id) => $(id).oninput = draw);
@@ -1431,12 +1431,10 @@ function openEquipmentPicker(){
     const name = chosen.name.replaceAll("輥", "轆");
     draft.equipment = {id: chosen.id, name, area: chosen.area, system: chosen.subsystem || ""};
     draft.workType = workType;
-    const projectName = `${name}${WORK_TYPE_MAP[workType].projectSuffix}`;
-    draft.header.projectName = projectName;
     closeModal();
     renderEstimate();
     queueSave();
-    setSaveStatus(`已選設備「${chosen.area}＞${chosen.subsystem || ""}＞${name}」${workType}，工程名稱帶入「${projectName}」，可再手改；設備本體廠內提供，不列採購價。`);
+    setSaveStatus(`已選設備「${chosen.area}＞${chosen.subsystem || ""}＞${name}」${workType}；工程名稱請自行填寫（未自動帶入）；設備本體廠內提供，不列採購價。`);
   };
   draw();
 }
@@ -1630,7 +1628,7 @@ function renderEquipment(){
     b.onclick = () => {
       const e = equipment.find((x) => x.id === Number(b.dataset.delequip));
       askConfirm("刪除設備",
-        `確定要刪除設備「${e.name}」（${e.area}＞${e.subsystem || ""}）嗎？刪除後選設備清單將不再出現；已填入估價單的工程名稱與明細不受影響。`,
+        `確定要刪除設備「${e.name}」（${e.area}＞${e.subsystem || ""}）嗎？刪除後選設備清單將不再出現；估價單的工程名稱與明細不受影響。`,
         "確定刪除", async () => {
           const {error} = await sb.from("equipment").delete().eq("id", e.id);
           if(error){ equipmentSaveFailed(); return; }
