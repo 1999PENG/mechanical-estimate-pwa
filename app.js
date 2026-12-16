@@ -468,6 +468,7 @@ function catalogMatch(kind, name, unit){
 }
 function opTd(){ return preview ? "" : `<td class="no-print"></td>`; }
 
+function isEquipmentRow(kind, row){ return kind === "labor" && row.category === "設備拆裝"; }
 function detailRowItem(kind, row, index){
   const label = `${kind === "material" ? "材料" : "工資"}第 ${index + 1} 列`;
   const priceNum = parseNonNeg(row.price);
@@ -497,6 +498,8 @@ function detailRowItem(kind, row, index){
     const dbUnmatched = draft.priceMode === "database" && row.origPrice !== undefined &&
       row.name.trim() !== "" && !catalogMatch(kind, row.name, row.unit);
     const qtyFit = fitFor(String(row.qty ?? ""), 3, {edit: true, extraPad: 8, noWrap: true});
+    const equipRow = isEquipmentRow(kind, row);
+    const priceFit = fitFor(priceNum ? String(Math.round(priceNum)) : "", 4, {edit: true, extraPad: 8, noWrap: true});
     const noteFit = fitFor(row.remark || "", 6, {edit: true, extraPad: 8});
     html = `<tr data-row="${kind}:${index}">
       <td class="center">${fitTextHtml(String(index + 1), 0, {align: "center", edit: true})}</td>
@@ -513,8 +516,13 @@ function detailRowItem(kind, row, index){
         data-qty="${kind}:${index}" data-cell="qty:${kind}:${index}"
         aria-label="${esc(label)}數量" type="number" min="0" step="any"
         value="${esc(row.qty ?? "")}"></td>
-      <td class="num" aria-label="${esc(label)}單價（選取後自動帶入，不可修改）">${
-        fitTextHtml(priceNum ? fmt(Math.round(priceNum)) : "", 4, {align: "right", edit: true})}</td>
+      ${equipRow
+        ? `<td><input class="field fit-text num-input" style="${fitStyle(priceFit)}"
+            data-price="${kind}:${index}" data-cell="price:${kind}:${index}"
+            aria-label="${esc(label)}單價（設備單價可自填）" type="number" min="0" step="any"
+            placeholder="自填單價" value="${priceNum ? esc(String(Math.round(priceNum))) : ""}"></td>`
+        : `<td class="num" aria-label="${esc(label)}單價（選取後自動帶入，不可修改）">${
+            fitTextHtml(priceNum ? fmt(Math.round(priceNum)) : "", 4, {align: "right", edit: true})}</td>`}
       <td class="num" data-rowtotal="${kind}:${index}" aria-label="${esc(label)}總價">${
         fitTextHtml(total ? fmt(total) : "", 5, {align: "right", edit: true})}</td>
       <td><textarea class="field fit-text note-input" style="${fitStyle(noteFit)}"
@@ -876,7 +884,7 @@ function renderInfoBar(pagesCount){
   const helpBtn = $("helpBtn");
   if(helpBtn) helpBtn.onclick = () => { showHelp = !showHelp; renderEstimate(); };
   $("helpPanel").innerHTML = (!preview && showHelp)
-    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註、費率與頁首頁尾欄位；零星材料與零星工程皆以明細合計×費率計算，費率可直接在備註欄修改。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型＋單位（單位可不選，選了工資列名稱帶單位前綴如「抄一 靴式壓榨安裝」，用來區分多台同型設備；工程名稱自行填寫，不會自動帶入），確認後直接加入拆裝工資列，可重複選多台設備（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
+    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位在估價單上不可修改，一般項目單價請至單價資料庫修改，設備工資列單價可直接在估價單上自填；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註、設備單價、費率與頁首頁尾欄位；零星材料與零星工程皆以明細合計×費率計算，費率可直接在備註欄修改。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型＋單位（單位可不選，選了工資列名稱帶單位前綴如「抄一 靴式壓榨安裝」，用來區分多台同型設備；工程名稱自行填寫，不會自動帶入），確認後直接加入拆裝工資列，可重複選多台設備，設備單價直接在工資列單價欄自填；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
     : "";
   const notice = $("previewNotice");
   if(preview){
@@ -968,6 +976,16 @@ function applyCellValue(desc, value){
       if(el.value !== value) el.value = value;
     });
     if(parts[0] === "qty"){ updateRowTotalCell(kind, index); updateAmounts(); }
+  } else if(parts[0] === "price"){
+    const kind = parts[1], index = Number(parts[2]);
+    if(value.startsWith("-")) return;
+    const row = (kind === "material" ? draft.materialRows : draft.laborRows)[index];
+    if(!row || !isEquipmentRow(kind, row)) return;
+    row.price = value === "" ? 0 : Number(value) || 0;
+    document.querySelectorAll(`[data-price="${kind}:${index}"]`).forEach((el) => {
+      if(el.value !== value) el.value = value;
+    });
+    updateRowTotalCell(kind, index); updateAmounts();
   } else if(parts[0] === "rate"){
     if(value.startsWith("-")) return;
     draft.rates[parts[1]] = (Number(value) || 0) / 100;
@@ -1010,6 +1028,16 @@ function cellEditorConfig(desc){
         : (row?.name || undefined),
       onChange: (v) => applyCellValue(desc, v)};
   }
+  if(parts[0] === "price"){
+    const kind = parts[1], index = Number(parts[2]);
+    const row = (kind === "material" ? draft.materialRows : draft.laborRows)[index];
+    if(!row || !isEquipmentRow(kind, row)) return null;
+    const v = parseNonNeg(row.price);
+    return {label: `工資第 ${index + 1} 列單價（設備單價可自填）`,
+      value: v ? String(Math.round(v)) : "", type: "number",
+      hint: row.name || undefined,
+      onChange: (val) => applyCellValue(desc, val)};
+  }
   if(parts[0] === "rate"){
     return {label: `${rateLabels[parts[1]]}費率（百分比）`,
       value: ratePct(parts[1]), type: "number", hint: "單位：%",
@@ -1025,6 +1053,10 @@ $("sheets").addEventListener("input", (e) => {
   const desc = el.dataset.cell;
   if(desc.startsWith("qty:")){
     const fit = fitFor(el.value, 3, {edit: true, extraPad: 8, noWrap: true});
+    el.style.setProperty("--fit-font", fit.fontSize + "px");
+    el.style.setProperty("--fit-line", fit.lineHeight + "px");
+  } else if(desc.startsWith("price:")){
+    const fit = fitFor(el.value, 4, {edit: true, extraPad: 8, noWrap: true});
     el.style.setProperty("--fit-font", fit.fontSize + "px");
     el.style.setProperty("--fit-line", fit.lineHeight + "px");
   } else if(desc.startsWith("remark:")){
@@ -1499,8 +1531,8 @@ function addEquipmentLaborRow(entry){
   renderEstimate();
   queueSave();
   setSaveStatus(labor && Number(labor.price) > 0
-    ? `已加入工資列「${rowName}」數量 1 ${newRow.unit}、單價 ${fmt(labor.price)} 元（取自單價資料庫「${map.laborName}」），備註「設備本體廠內提供」。`
-    : `已加入工資列「${rowName}」數量 1 ${newRow.unit}，單價待定價（目前 0 元）：請至單價資料庫「設備拆裝」分類為「${map.laborName}」定價，定價後重新加入或在工資選單重選帶入。`);
+    ? `已加入工資列「${rowName}」數量 1 ${newRow.unit}、單價 ${fmt(labor.price)} 元（取自單價資料庫「${map.laborName}」，可在估價單上直接自填修改），備註「設備本體廠內提供」。`
+    : `已加入工資列「${rowName}」數量 1 ${newRow.unit}，請直接在該列單價欄自填設備單價，備註「設備本體廠內提供」。`);
 }
 
 /* ---------- 預帶文字（admin，資料來源差異） ---------- */
@@ -1788,7 +1820,7 @@ function renderCatalog(){
           style="flex:1">還原原始估價資料</button>` : ""}
     </div>
     ${kind === "labor" ? `<p class="desc strong">工資單價依公司規定（新屋廠設計組不銹鋼配管基準工資 2019/08/05），可修改，但不輕易更新。</p>` : ""}
-    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價先設 0 待定價，請依實際工料自行定價。</p>
+    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價可在估價單設備工資列直接自填，資料庫價格僅作預設帶入。</p>
     <div class="manager-tools">
       <input class="manager-input" id="catalogSearch" type="search"
         placeholder="搜尋名稱或分類關鍵字…" aria-label="搜尋單價項目關鍵字"
