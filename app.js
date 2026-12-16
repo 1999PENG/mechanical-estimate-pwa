@@ -28,6 +28,21 @@ const WORK_TYPE_MAP = {
   "維修拆裝": {laborName: "設備拆裝", rowSuffix: "拆裝"},
 };
 const WORK_TYPES = Object.keys(WORK_TYPE_MAP);
+/* 單位編制（LEO 提供）：選設備時可選單位，用來區分多台同型設備；
+   工資列名稱帶單位前綴（如「抄一 靴式壓榨安裝」），不選單位不帶前綴。 */
+const UNIT_GROUPS = [
+  {group: "紙車", units: ["抄一", "抄二", "抄三"]},
+  {group: "製漿", units: ["漿一", "漿三"]},
+  {group: "汽電", units: ["汽一", "汽二", "汽三"]},
+  {group: "其他", units: ["調成", "環保", "沼氣能源", "原料", "加工"]},
+];
+const ALL_UNITS = UNIT_GROUPS.flatMap((g) => g.units);
+const validUnit = (u) => ALL_UNITS.includes(u) ? u : "";
+const equipmentRowName = (entry) => {
+  const unit = validUnit(entry?.unit);
+  const suffix = WORK_TYPE_MAP[entry?.workType]?.rowSuffix || "";
+  return `${unit ? unit + " " : ""}${String(entry?.name || "").replaceAll("輥", "轆")}${suffix}`;
+};
 const NOTE_LINES = ["（以上報價需包含工具準備、配合試車、安",
                     "全防護措施連工帶料製作及安裝及配合夜",
                     "間加班費用）"];
@@ -61,7 +76,7 @@ function defaultDraft(){
     materialRows: [blankRow(), blankRow(), blankRow()],
     laborRows: [...equipmentFeeRows(), blankRow(), blankRow()],
     miscLabor: "",
-    equipment: null, workType: "",
+    equipmentList: [], equipment: null, workType: "",
     imported: false, importedFrom: "", priceMode: "original",
     defaultsApplied: true,
   };
@@ -97,6 +112,16 @@ function normalizeDraft(parsed){
   } else {
     d.rates.miscLabor = Number(savedMiscLaborRate);
   }
+  /* 多台設備：舊格式單一 equipment/workType 遷移為 equipmentList 清單 */
+  if(!Array.isArray(d.equipmentList)) d.equipmentList = [];
+  if(!d.equipmentList.length && d.equipment && d.equipment.name){
+    d.equipmentList = [{...d.equipment, workType: d.workType || "更換"}];
+  }
+  d.equipmentList = d.equipmentList.filter((e) => e && e.name)
+    .map((e) => ({...e, unit: validUnit(e.unit)})); /* 舊草稿無單位 → 不帶前綴 */
+  const lastEquip = d.equipmentList[d.equipmentList.length - 1];
+  d.equipment = lastEquip || null;
+  d.workType = lastEquip ? (lastEquip.workType || "") : "";
   d.defaultsApplied = !!((parsed || {}).defaultsApplied);
   return d;
 }
@@ -104,7 +129,7 @@ function draftHasContent(d){
   const canon = (x) => JSON.stringify({
     header: x.header, footer: x.footer, rates: x.rates, miscLabor: x.miscLabor,
     imported: x.imported, importedFrom: x.importedFrom, priceMode: x.priceMode,
-    equipment: x.equipment, workType: x.workType,
+    equipmentList: x.equipmentList || [],
     materialRows: x.materialRows, laborRows: x.laborRows});
   return canon(d) !== canon(defaultDraft());
 }
@@ -809,29 +834,27 @@ function renderToolbar(){
 function renderEquipBar(){
   const bar = $("equipBar");
   if(preview){ bar.innerHTML = ""; return; }
-  const sel = draft.equipment;
-  if(sel){
-    const name = sel.name.replaceAll("輥", "轆");
-    const suffix = WORK_TYPE_MAP[draft.workType]?.rowSuffix || "";
-    bar.innerHTML = `<div class="equip-bar" aria-label="選設備">
-      <span class="equip-text selected">已選設備：<strong>${esc(sel.area)} ＞ ${esc(sel.system || "")} ＞ ${esc(name)}</strong>・${esc(draft.workType)}<span class="dim">（設備本體廠內提供，不列採購價）</span></span>
-      <button type="button" class="btn-accent small" id="addEquipRowBtn">加入「${esc(name)}${esc(suffix)}」工資列</button>
-      <button type="button" class="btn-accent-outline" id="reselectEquipBtn">重新選設備</button>
-      <button type="button" class="btn-secondary" id="clearEquipBtn" aria-label="清除選定設備">清除</button>
-    </div>`;
-    $("addEquipRowBtn").onclick = addEquipmentLaborRow;
-    $("reselectEquipBtn").onclick = openEquipmentPicker;
-    $("clearEquipBtn").onclick = () => {
-      draft.equipment = null; draft.workType = "";
-      renderEstimate(); queueSave();
-    };
-  } else {
-    bar.innerHTML = `<div class="equip-bar" aria-label="選設備">
-      <span class="equip-text">機械工程估價：先選設備＋工作類型（新增安裝／更換／拆除／維修拆裝）；工程名稱請自行填寫；設備本體廠內提供，不列採購價。</span>
-      <button type="button" class="btn-accent" id="pickEquipBtn">選設備</button>
-    </div>`;
-    $("pickEquipBtn").onclick = openEquipmentPicker;
-  }
+  const list = draft.equipmentList || [];
+  const chips = list.map((sel, i) => {
+    const name = equipmentRowName(sel); /* 含單位前綴，區分多台同型設備 */
+    return `<span class="equip-chip">${esc(name)}
+      <button type="button" class="equip-chip-x" data-equip-remove="${i}"
+        aria-label="移除已選設備 ${esc(name)}">✕</button></span>`;
+  }).join("");
+  bar.innerHTML = `<div class="equip-bar" aria-label="選設備">
+    <span class="equip-text${list.length ? " selected" : ""}">${list.length
+      ? `已選設備（${list.length} 台）：${chips}<span class="dim">（設備本體廠內提供，不列採購價；可再選下一台）</span>`
+      : "機械工程估價：選設備＋工作類型＋單位（可不選，用來區分多台同型設備），確認後直接加入工資列，可選多台；工程名稱請自行填寫；設備本體廠內提供，不列採購價。"}</span>
+    <button type="button" class="btn-accent" id="pickEquipBtn">${list.length ? "再選一台設備" : "選設備"}</button>
+  </div>`;
+  $("pickEquipBtn").onclick = openEquipmentPicker;
+  bar.querySelectorAll("[data-equip-remove]").forEach((b) => b.onclick = () => {
+    draft.equipmentList.splice(Number(b.dataset.equipRemove), 1);
+    const last = draft.equipmentList[draft.equipmentList.length - 1];
+    draft.equipment = last || null;
+    draft.workType = last ? (last.workType || "") : "";
+    renderEstimate(); queueSave();
+  });
 }
 function renderInfoBar(pagesCount){
   $("infoBar").innerHTML = `<div class="info-bar">
@@ -853,7 +876,7 @@ function renderInfoBar(pagesCount){
   const helpBtn = $("helpBtn");
   if(helpBtn) helpBtn.onclick = () => { showHelp = !showHelp; renderEstimate(); };
   $("helpPanel").innerHTML = (!preview && showHelp)
-    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註、費率與頁首頁尾欄位；零星材料與零星工程皆以明細合計×費率計算，費率可直接在備註欄修改。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型（工程名稱自行填寫，不會自動帶入），並一鍵加入拆裝工資列（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
+    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註、費率與頁首頁尾欄位；零星材料與零星工程皆以明細合計×費率計算，費率可直接在備註欄修改。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型＋單位（單位可不選，選了工資列名稱帶單位前綴如「抄一 靴式壓榨安裝」，用來區分多台同型設備；工程名稱自行填寫，不會自動帶入），確認後直接加入拆裝工資列，可重複選多台設備（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
     : "";
   const notice = $("previewNotice");
   if(preview){
@@ -1352,9 +1375,9 @@ function filterEquipment(list, kw, area, system, tag){
     (!q || equipSearchText(e).includes(q)));
 }
 function openEquipmentPicker(){
-  let chosen = draft.equipment
-    ? equipment.find((e) => e.id === draft.equipment.id) || null : null;
+  let chosen = null;
   let workType = draft.workType || "更換";
+  let unit = ""; /* 單位可不選；每次開啟預設不選，避免誤帶上一台的單位 */
   const areas = [...new Set(equipment.map((e) => e.area))];
   const systems = [...new Set(equipment.map((e) => e.subsystem).filter(Boolean))];
   const tags = [...new Set(equipment.flatMap((e) => e.pipeline_tags || []))];
@@ -1363,7 +1386,7 @@ function openEquipmentPicker(){
   openModal(`<div class="modal-card w-xl picker-card" role="dialog" aria-modal="true" aria-label="選設備">
     <div class="picker-head"><h2>選設備</h2>
       <button type="button" id="peClose">關閉 ✕</button></div>
-    <p class="picker-desc">選一台設備＋工作類型；工程名稱請自行填寫，選設備不會帶入或覆寫；設備本體廠內提供，不列採購價。</p>
+    <p class="picker-desc">選一台設備＋工作類型＋單位（可不選），按「加入工資列」直接加入，可重複選多台；選了單位，工資列名稱帶單位前綴，用來區分多台同型設備；工程名稱請自行填寫，選設備不會帶入或覆寫；設備本體廠內提供，不列採購價。</p>
     <div style="margin-top:12px"><input class="manager-input" id="peSearch"
       placeholder="搜尋設備名稱、別名或廠內編號…" aria-label="搜尋設備"></div>
     <div class="picker-filters">
@@ -1387,10 +1410,21 @@ function openEquipmentPicker(){
       ${WORK_TYPES.map((w) => `<button type="button" data-work="${w}"
         class="${w === workType ? "active" : ""}" aria-pressed="${w === workType}">${w}</button>`).join("")}
     </div>
+    <div id="peUnit">
+      <div class="unit-head"><p class="work-label">單位（可不選）</p>
+        <button type="button" data-unit="" class="unit-none active" aria-pressed="true">不選單位</button></div>
+      <div class="unit-grid">
+        ${UNIT_GROUPS.map((g) => `<div class="unit-col">
+          <span class="unit-group-label">${esc(g.group)}</span>
+          ${g.units.map((u) => `<button type="button" data-unit="${esc(u)}"
+            aria-pressed="false">${esc(u)}</button>`).join("")}
+        </div>`).join("")}
+      </div>
+    </div>
     <p class="picker-chosen" id="peChosen" role="status"></p>
     <div class="picker-actions">
       <button type="button" class="btn-secondary-text" id="peCancel">取消</button>
-      <button type="button" class="btn-accent" id="peConfirm">確定選設備</button>
+      <button type="button" class="btn-accent" id="peConfirm">加入工資列</button>
     </div></div>`, "drawer");
   const draw = () => {
     const hits = filterEquipment(equipment, $("peSearch").value,
@@ -1412,7 +1446,7 @@ function openEquipmentPicker(){
     const confirmBtn = $("peConfirm");
     confirmBtn.disabled = !chosen;
     $("peChosen").textContent = chosen
-      ? `${chosen.area} ＞ ${chosen.subsystem || ""} ＞ ${chosen.name.replaceAll("輥", "轆")}・${workType}；工資列名稱：${chosen.name.replaceAll("輥", "轆")}${WORK_TYPE_MAP[workType].rowSuffix}；工程名稱請自行填寫`
+      ? `${chosen.area} ＞ ${chosen.subsystem || ""} ＞ ${chosen.name.replaceAll("輥", "轆")}・${workType}${unit ? "・" + unit : ""}；工資列名稱：${equipmentRowName({name: chosen.name, workType, unit})}；工程名稱請自行填寫`
       : "尚未選設備，請在上方清單點選一台。";
   };
   ["peSearch", "peArea", "peSystem", "peTag"].forEach((id) => $(id).oninput = draw);
@@ -1424,27 +1458,38 @@ function openEquipmentPicker(){
     });
     draw();
   });
+  $("peUnit").querySelectorAll("[data-unit]").forEach((b) => b.onclick = () => {
+    unit = validUnit(b.dataset.unit);
+    $("peUnit").querySelectorAll("[data-unit]").forEach((x) => {
+      const on = (x.dataset.unit || "") === unit;
+      x.classList.toggle("active", on);
+      x.setAttribute("aria-pressed", on);
+    });
+    draw();
+  });
   $("peClose").onclick = closeModal;
   $("peCancel").onclick = closeModal;
   $("peConfirm").onclick = () => {
     if(!chosen) return;
     const name = chosen.name.replaceAll("輥", "轆");
-    draft.equipment = {id: chosen.id, name, area: chosen.area, system: chosen.subsystem || ""};
+    const entry = {id: chosen.id, name, area: chosen.area,
+      system: chosen.subsystem || "", workType, unit};
+    if(!Array.isArray(draft.equipmentList)) draft.equipmentList = [];
+    draft.equipmentList.push(entry);
+    draft.equipment = entry;
     draft.workType = workType;
     closeModal();
-    renderEstimate();
-    queueSave();
-    setSaveStatus(`已選設備「${chosen.area}＞${chosen.subsystem || ""}＞${name}」${workType}；工程名稱請自行填寫（未自動帶入）；設備本體廠內提供，不列採購價。`);
+    addEquipmentLaborRow(entry);
   };
   draw();
 }
-function addEquipmentLaborRow(){
-  const sel = draft.equipment;
+function addEquipmentLaborRow(entry){
+  const sel = entry || draft.equipment;
   if(!sel) return;
-  const map = WORK_TYPE_MAP[draft.workType];
+  const map = WORK_TYPE_MAP[sel.workType || draft.workType];
   const labor = catalog.labor.find((i) => i.category === "設備拆裝" && i.name === map.laborName)
     || catalog.labor.find((i) => i.name === map.laborName);
-  const rowName = `${sel.name.replaceAll("輥", "轆")}${map.rowSuffix}`;
+  const rowName = equipmentRowName(sel); /* 選了單位帶前綴，如「抄一 靴式壓榨安裝」 */
   const newRow = {name: rowName, unit: labor?.unit ?? "台",
     price: labor ? Number(labor.price) : 0, qty: 1,
     remark: "設備本體廠內提供", category: "設備拆裝"};

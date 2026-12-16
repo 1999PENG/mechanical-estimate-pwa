@@ -328,6 +328,14 @@ textarea.cell-edit-input{height:auto;min-height:96px;padding:8px 12px;resize:ver
 .work-pills button{min-height:44px;border-radius:999px;border:1px solid var(--border);
   padding-inline:8px;font-weight:700;color:var(--text);background:var(--surface);white-space:nowrap}
 .work-pills button.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.unit-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.unit-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
+.unit-col{display:flex;flex-direction:column;gap:6px;min-width:0}
+.unit-group-label{font-size:13px;font-weight:700;color:var(--dim);text-align:center}
+.unit-grid button,.unit-none{min-height:40px;border-radius:999px;border:1px solid var(--border);
+  padding-inline:6px;font-weight:700;color:var(--text);background:var(--surface);white-space:nowrap}
+.unit-none{margin-top:12px;padding-inline:14px}
+.unit-grid button.active,.unit-none.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
 .picker-chosen{font-size:14px;line-height:20px;color:var(--dim);margin:12px 0 0}
 .picker-actions{margin-top:16px;display:flex;justify-content:flex-end;gap:8px}
 .picker-actions .btn-accent:disabled{opacity:.5}
@@ -440,3 +448,5 @@ table.manager-table .row-actions button:disabled{opacity:.5}
   .main-estimate{padding:0}
   .equip-bar,.info-bar,.help-panel,.preview-notice{display:none!important}
 }
+.equip-chip{display:inline-flex;align-items:center;gap:2px;margin:2px 4px 2px 0;padding:1px 4px 1px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface);font-size:14px}
+.equip-chip-x{border:0;background:transparent;color:var(--dim);cursor:pointer;font-size:12px;padding:2px 4px;line-height:1}
