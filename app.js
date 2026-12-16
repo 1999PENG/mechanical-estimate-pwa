@@ -9,6 +9,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("zh-TW");
 const roundHalfUp = (n) => Math.floor(Number(n) + 0.5);
 const parseNonNeg = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+const pctText = (v) => String(Math.round(parseNonNeg(v) * 10000) / 100);
 const isAdmin = () => profile && profile.role === "admin";
 
 let user = null, profile = null, catalog = {material: [], labor: []}, equipment = [];
@@ -56,7 +57,7 @@ function defaultDraft(){
     header: {company: "", plant: "", estimateNo: "", designer: "", startDate: "",
              projectName: "", finishDate: "", location: "", phone: "", date: todayStr()},
     footer: {paymentTerms: "", vendorQuote: "", responsible: "", address: "", footerPhone: ""},
-    rates: {misc: 0.10, safety: 0.02, management: 0.10},
+    rates: {misc: 0.10, miscLabor: 0.10, safety: 0.02, management: 0.10},
     materialRows: [blankRow(), blankRow(), blankRow()],
     laborRows: [...equipmentFeeRows(), blankRow(), blankRow()],
     miscLabor: "",
@@ -74,13 +75,28 @@ function defaultDraft(){
 let draft = defaultDraft();
 function normalizeDraft(parsed){
   const base = defaultDraft();
+  const baseRates = {...base.rates}; /* Object.assign 會覆寫 base.rates，先留底 */
   const d = Object.assign(base, parsed || {});
   d.header = Object.assign({}, base.header, (parsed || {}).header || {});
   d.footer = Object.assign({}, base.footer, (parsed || {}).footer || {});
-  d.rates = Object.assign({}, base.rates, (parsed || {}).rates || {});
+  d.rates = Object.assign({}, baseRates, (parsed || {}).rates || {});
   if(!Array.isArray(d.materialRows) || !d.materialRows.length) d.materialRows = base.materialRows;
   if(!Array.isArray(d.laborRows) || !d.laborRows.length) d.laborRows = base.laborRows;
   if(d.miscLabor === undefined || d.miscLabor === null) d.miscLabor = "";
+  /* 零星工程改費率制（比照零星材料）：舊草稿無 rates.miscLabor 時，
+     舊手填金額 >0 且工資明細合計 >0 則換算費率保留原金額；
+     金額為空/0（或明細合計為 0 無法換算）則費率預設 10%。
+     miscLabor 欄位保留相容舊快照，但不再參與計算。 */
+  const savedMiscLaborRate = ((parsed || {}).rates || {}).miscLabor;
+  if(!Number.isFinite(Number(savedMiscLaborRate)) || savedMiscLaborRate === null ||
+     savedMiscLaborRate === "" || Number(savedMiscLaborRate) < 0){
+    const oldAmount = parseNonNeg(d.miscLabor);
+    const laborSum = d.laborRows.reduce((sum, r) => sum + rowTotal(r || {}), 0);
+    d.rates.miscLabor = (oldAmount > 0 && laborSum > 0)
+      ? oldAmount / laborSum : baseRates.miscLabor;
+  } else {
+    d.rates.miscLabor = Number(savedMiscLaborRate);
+  }
   d.defaultsApplied = !!((parsed || {}).defaultsApplied);
   return d;
 }
@@ -140,11 +156,12 @@ function calc(){
   const matRows = draft.materialRows.reduce((s, r) => s + rowTotal(r), 0);
   const misc = Math.round(matRows * parseNonNeg(draft.rates.misc));
   const material = matRows + misc;
-  const miscLaborAmount = Math.round(parseNonNeg(draft.miscLabor));
-  const labor = draft.laborRows.reduce((s, r) => s + rowTotal(r), 0) + miscLaborAmount;
+  const laborRows = draft.laborRows.reduce((s, r) => s + rowTotal(r), 0);
+  const miscLaborAmount = Math.round(laborRows * parseNonNeg(draft.rates.miscLabor));
+  const labor = laborRows + miscLaborAmount;
   const safety = Math.round(labor * parseNonNeg(draft.rates.safety));
   const management = Math.round(labor * parseNonNeg(draft.rates.management));
-  return {matRows, misc, material, miscLaborAmount, labor, safety, management,
+  return {matRows, misc, material, laborRows, miscLaborAmount, labor, safety, management,
           total: material + labor + safety + management};
 }
 
@@ -537,31 +554,6 @@ function belowBlankItem(c){
 function buildItems(){
   const c = calc();
   const e = !preview;
-  const miscLaborItem = (() => {
-    const amt = c.miscLaborAmount;
-    const slash = amt === 0;
-    let mid;
-    if(preview){
-      mid = `<td class="num${slash ? " slash" : ""}">${fitTextHtml(slash ? "" : fmt(amt), 4, {align: "right", amt: "miscLabor"})}</td>
-             <td class="num${slash ? " slash" : ""}">${fitTextHtml(slash ? "" : fmt(amt), 5, {align: "right", amt: "miscLabor"})}</td>`;
-    } else {
-      const fit = fitFor(String(draft.miscLabor ?? ""), 4, {edit: true, extraPad: 8, noWrap: true});
-      mid = `<td><input class="field fit-text num-input" style="${fitStyle(fit)}"
-              data-misclabor="1" data-cell="miscLabor" aria-label="零星工程單價"
-              type="number" min="0" step="any" placeholder="金額"
-              value="${esc(draft.miscLabor ?? "")}"></td>
-             <td class="num">${fitTextHtml(amt ? fmt(amt) : "", 5, {align: "right", edit: true, amt: "miscLabor"})}</td>`;
-    }
-    return {kind: "detail", rows: 1,
-      html: `<tr><td></td><td>${fitTextHtml("零星工程", 1, {edit: e})}</td>
-        <td class="center">${fitTextHtml("式", 2, {align: "center", edit: e})}</td>
-        <td class="center">${fitTextHtml("1", 3, {align: "center", edit: e})}</td>
-        ${mid}<td></td>${opTd()}</tr>`,
-      cells: [[{text: ""}, {text: "零星工程"}, {text: "式", align: "center"},
-               {text: "1", align: "center"},
-               {text: slash ? "" : fmt(amt), align: "right", slash},
-               {text: slash ? "" : fmt(amt), align: "right", slash}, {text: ""}]]};
-  })();
   const noteItem = {kind: "note", rows: 3,
     html: NOTE_LINES.map((line, i) => `<tr>
       <td colspan="2" class="note-grey${i > 0 ? " note-no-top" : ""}${i < 2 ? " note-no-bottom" : ""}">${
@@ -582,8 +574,9 @@ function buildItems(){
     subtotalItem(c.material, "material"),
     sectionItem("二", "發包工資;"),
     ...draft.laborRows.map((r, i) => detailRowItem("labor", r, i)),
+    feeItem(String(draft.laborRows.length + 1), "零星工程", c.miscLaborAmount, "miscLabor",
+      preview ? fitTextHtml("", 6) : `<span class="rate-wrap">明細合計×${rateInputHtml("miscLabor", "零星工程")}</span>`, ""),
     noteItem,
-    miscLaborItem,
     subtotalItem(c.labor, "labor"),
     sectionItem("三", "職業安全衛生費"),
     safetyNoteItem,
@@ -860,7 +853,7 @@ function renderInfoBar(pagesCount){
   const helpBtn = $("helpBtn");
   if(helpBtn) helpBtn.onclick = () => { showHelp = !showHelp; renderEstimate(); };
   $("helpPanel").innerHTML = (!preview && showHelp)
-    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註與頁首頁尾欄位；零星工程金額可直接填在單價欄。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型帶入工程名稱，並一鍵加入拆裝工資列（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
+    ? `<p class="help-panel">第 1 頁為彙總頁（自動計算），第 2 頁起為明細頁。估價單只能選填：名稱欄點選開啟兩層選單（分類 → 項目，材料 ${fmt(catalog.material.length)} 筆、工資 ${fmt(catalog.labor.length)} 筆含「設備費用」），選取自動帶入單位、單價與備註，名稱／單位／單價在估價單上不可修改，項目與單價請至單價資料庫修改；需要新項目用選單底部「＋ 新增選項」或到資料庫新增後再選取。可填的只有數量、備註、費率與頁首頁尾欄位；零星材料與零星工程皆以明細合計×費率計算，費率可直接在備註欄修改。材料與工資明細列高固定 20，名稱或備註太長時字級自動縮小塞入格內，不撐高列。既有估價單可按「載入本機檔案」選 PDF／Excel 載入編輯，單價預設保留原檔價格，可切換使用資料庫單價。機械工程可按「選設備」選造紙設備＋工作類型帶入工程名稱，並一鍵加入拆裝工資列（單價在單價資料庫「設備拆裝」分類定價，先設 0 待定價）；設備清單在「設備資料庫」頁籤維護。手機／平板紙面預設「符合寬度」完整顯示，點數量、備註或頁首頁尾格會開放大編輯；切換「放大編輯」可放大紙面左右滑動填寫。</p>`
     : "";
   const notice = $("previewNotice");
   if(preview){
@@ -902,7 +895,7 @@ function openPrintPreview(withPrint){
     setTimeout(() => { try{ window.print(); } catch(e){} }, 450);
   }
 }
-/* 金額就地更新（輸入數量/費率/零星工程時不重繪整頁、不失焦） */
+/* 金額就地更新（輸入數量/費率時不重繪整頁、不失焦） */
 function updateAmounts(){
   const c = calc();
   const values = {misc: c.misc, material: c.material, labor: c.labor,
@@ -911,8 +904,7 @@ function updateAmounts(){
   document.querySelectorAll("[data-amt]").forEach((el) => {
     const v = values[el.dataset.amt];
     if(v === undefined) return;
-    const text = (el.dataset.amt === "miscLabor" && !preview && v === 0)
-      ? "" : fmt(v);
+    const text = fmt(v);
     el.innerHTML = `<span class="fit-line">${esc(text)}</span>`;
   });
   document.querySelectorAll("[data-subtotal]").forEach((el) => {
@@ -960,13 +952,6 @@ function applyCellValue(desc, value){
       if(el.value !== value) el.value = value;
     });
     updateAmounts();
-  } else if(parts[0] === "miscLabor"){
-    if(value.startsWith("-")) return;
-    draft.miscLabor = value;
-    document.querySelectorAll("[data-misclabor]").forEach((el) => {
-      if(el.value !== value) el.value = value;
-    });
-    updateAmounts();
   }
   queueSave();
 }
@@ -977,7 +962,7 @@ function cellEditorConfig(desc){
     finishDate: "預計完工日", location: "工程地點", phone: "TEL", date: "日期"};
   const footerLabels = {paymentTerms: "付款辦法", vendorQuote: "廠商報價",
     responsible: "負責人", address: "地址", footerPhone: "電話"};
-  const rateLabels = {misc: "零星材料", safety: "環安衛", management: "管理利潤/工程保險"};
+  const rateLabels = {misc: "零星材料", miscLabor: "零星工程", safety: "環安衛", management: "管理利潤/工程保險"};
   if(parts[0] === "header"){
     const key = parts[1];
     return {label: headerLabels[key] || key, value: draft.header[key] || "",
@@ -1005,11 +990,6 @@ function cellEditorConfig(desc){
   if(parts[0] === "rate"){
     return {label: `${rateLabels[parts[1]]}費率（百分比）`,
       value: ratePct(parts[1]), type: "number", hint: "單位：%",
-      onChange: (v) => applyCellValue(desc, v)};
-  }
-  if(parts[0] === "miscLabor"){
-    return {label: "零星工程單價", value: String(draft.miscLabor ?? ""),
-      type: "number", hint: "零星工程金額（元）",
       onChange: (v) => applyCellValue(desc, v)};
   }
   return null;
@@ -2084,6 +2064,8 @@ function drawOutputs(){
 }
 function outputInfoHtml(o){
   const size = o.file_size ? `${fmt(o.file_size)} bytes` : "（未記錄）";
+  const snapRates = o.draft_snapshot
+    ? normalizeDraft(JSON.parse(JSON.stringify(o.draft_snapshot))).rates : null;
   return `<dl class="info-dl">
     <dt>檔名</dt><dd>${esc(o.filename)}</dd>
     <dt>工程名稱</dt><dd>${esc(o.project_name || "")}</dd>
@@ -2093,6 +2075,7 @@ function outputInfoHtml(o){
     <dt>頁數</dt><dd>${o.pages ? o.pages + " 頁" : "—"}</dd>
     <dt>檔案大小</dt><dd>${size}</dd>
     <dt>產出時間</dt><dd>${fmtTime(o.created_at)}</dd>
+    ${snapRates ? `<dt>費率</dt><dd>零星材料 ${pctText(snapRates.misc)}%、零星工程 ${pctText(snapRates.miscLabor)}%、環安衛 ${pctText(snapRates.safety)}%、管理利潤/工程保險 ${pctText(snapRates.management)}%</dd>` : ""}
     <dt>草稿快照</dt><dd>${o.draft_snapshot ? "有（可載入修改）" : "無（只能重新下載）"}</dd>
   </dl>`;
 }
@@ -2539,6 +2522,7 @@ function parseEstimateRows(allRows){
   if(cur.length) chunks.push(cur);
   const material = [], labor = [];
   let mode = null;
+  let importedMiscLaborAmount = null, importedMiscLaborRate = false;
   const rateFrom = (r) => {
     const m = impStr(r[6]).match(/([\d.]+)\s*%/);
     if(m) return Number(m[1]) / 100;
@@ -2562,8 +2546,12 @@ function parseEstimateRows(allRows){
         const rate = rateFrom(r); if(rate !== null) d.rates.management = rate; continue; }
       if(/^[雜\u96f6].材料$/.test(name)){ const rate = rateFrom(r);
         if(rate !== null) d.rates.misc = rate; continue; }
-      if(name === "零星工程"){ const p = impNum(r[4]);
-        if(p !== null) d.miscLabor = String(p); continue; }
+      if(name === "零星工程"){
+        const rate = rateFrom(r);
+        if(rate !== null){ d.rates.miscLabor = rate; importedMiscLaborRate = true; }
+        const p = impNum(r[4]);
+        if(p !== null) importedMiscLaborAmount = p;
+        continue; }
       if(name === "環安衛費用"){ const rate = rateFrom(r);
         if(rate !== null) d.rates.safety = rate; continue; }
       if(/^(小計|總計|以\s*下\s*空\s*白|總價|付款|廠商報價|地址|負責人|電話)/.test(name)) continue;
@@ -2582,6 +2570,14 @@ function parseEstimateRows(allRows){
     throw new Error("找不到估價明細列（發包材料／發包工資），請確認是估價單檔案");
   d.materialRows = material.length ? material : [blankRow()];
   d.laborRows = labor.length ? labor : [blankRow()];
+  /* 零星工程列金額換算費率（備註已有費率時以費率為準）：
+     金額（含 0）÷工資明細合計，保留原檔金額；無此列或明細合計為 0
+     時維持預設 10%。 */
+  if(importedMiscLaborAmount !== null){
+    const laborSum = d.laborRows.reduce((sum, r) => sum + rowTotal(r || {}), 0);
+    if(!importedMiscLaborRate && laborSum > 0 && importedMiscLaborAmount >= 0)
+      d.rates.miscLabor = importedMiscLaborAmount / laborSum;
+  }
   return d;
 }
 function matchDatabasePrices(d){
@@ -2701,8 +2697,7 @@ function previewImport(d, filename, unmatched){
       <dt>發包單號</dt><dd>${esc(d.header.estimateNo || "（空白）")}</dd>
       <dt>材料明細</dt><dd>${d.materialRows.length} 列</dd>
       <dt>工資明細</dt><dd>${d.laborRows.length} 列</dd>
-      <dt>零星工程</dt><dd>${d.miscLabor ? `NT$ ${fmt(Number(d.miscLabor))}` : "（無）"}</dd>
-      <dt>費率</dt><dd>零星材料 ${Math.round(d.rates.misc * 100)}%、環安衛 ${Math.round(d.rates.safety * 100)}%、管理利潤/工程保險 ${Math.round(d.rates.management * 100)}%</dd>
+      <dt>費率</dt><dd>零星材料 ${pctText(d.rates.misc)}%、零星工程 ${pctText(d.rates.miscLabor)}%、環安衛 ${pctText(d.rates.safety)}%、管理利潤/工程保險 ${pctText(d.rates.management)}%</dd>
       <dt>原檔總計</dt><dd>（檔案未標示）</dd>
       <dt>載入後總計</dt><dd><strong>NT$ ${fmt(total)}</strong>（保留原檔單價計算）</dd>
       <dt>資料庫對應</dt><dd>${matched} 列對應到資料庫、${unmatched} 列資料庫無此項；載入後可用「使用資料庫單價」切換，對不到的列維持原檔單價。</dd>
