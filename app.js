@@ -62,6 +62,7 @@ function defaultDraft(){
     miscLabor: "",
     equipment: null, workType: "",
     imported: false, importedFrom: "", priceMode: "original",
+    defaultsApplied: true,
   };
   if(headerDefaults){
     Object.assign(d.header, headerDefaults.header || {});
@@ -80,6 +81,7 @@ function normalizeDraft(parsed){
   if(!Array.isArray(d.materialRows) || !d.materialRows.length) d.materialRows = base.materialRows;
   if(!Array.isArray(d.laborRows) || !d.laborRows.length) d.laborRows = base.laborRows;
   if(d.miscLabor === undefined || d.miscLabor === null) d.miscLabor = "";
+  d.defaultsApplied = !!((parsed || {}).defaultsApplied);
   return d;
 }
 function draftHasContent(d){
@@ -147,7 +149,7 @@ function calc(){
 }
 
 /* ---------- fitCellText（sheetSpec.ts 移植：canvas 量測、0.25px 步進、最小 4px） ---------- */
-const SHEET_FONT = `"DFKai-SB", "標楷體", "KaiTi", serif`;
+const SHEET_FONT = `"DFKai-SB", "標楷體", "KaiTi", "LXGW WenKai TC", serif`;
 let measureCtx;
 function getMeasureCtx(){
   if(measureCtx !== undefined) return measureCtx;
@@ -270,16 +272,20 @@ async function loadData(){
   if(d){
     draftId = d.id;
     draft = normalizeDraft(d.content);
-    /* 舊草稿全空白時補預帶文字與設備費用列（不覆寫已填內容） */
-    const blank = ![...draft.materialRows, ...draft.laborRows].some((r) => r.name) &&
-      !draft.header.projectName;
-    if(blank){
+    /* 舊草稿（預帶文字上線前建立、無 defaultsApplied 標記）補預帶文字：
+       只補空白欄位、不覆寫已填內容；明細有無內容不影響判斷
+       （設備費用預帶列曾讓舊草稿被誤判為已有內容而沒補上）。
+       補完標記並存回，之後使用者自行清空欄位不會被再補回。 */
+    if(!draft.defaultsApplied){
       const def = defaultDraft();
       for(const k of Object.keys(def.header))
         if(def.header[k] && !draft.header[k]) draft.header[k] = def.header[k];
       for(const k of Object.keys(def.footer))
         if(def.footer[k] && !draft.footer[k]) draft.footer[k] = def.footer[k];
       if(!draft.laborRows.some((r) => r.name)) draft.laborRows = def.laborRows;
+      draft.defaultsApplied = true;
+      sb.from("drafts").update({content: draft}).eq("id", draftId)
+        .then(() => {}, () => {});
     }
   } else {
     draft = defaultDraft();
@@ -2773,6 +2779,14 @@ $("importFile").onchange = async (e) => {
 };
 
 /* ---------- 啟動 ---------- */
+/* iOS/Android 無標楷體，靠 webfont 霞鶩文楷 TC；載入完成後重繪，
+   讓紙面縮字以楷體字寬重新量測。 */
+if(document.fonts && document.fonts.load){
+  Promise.all([
+    document.fonts.load('16px "LXGW WenKai TC"', "工程估價單"),
+    document.fonts.load('700 16px "LXGW WenKai TC"', "工程估價單"),
+  ]).then(() => { if(user) renderAll(); }).catch(() => {});
+}
 document.getElementById("authLogo").src = window.LOGO_DATA_URI;
 if("serviceWorker" in navigator)
   navigator.serviceWorker.register("sw.js").catch(() => {});
