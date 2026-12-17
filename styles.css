@@ -450,3 +450,62 @@ table.manager-table .row-actions button:disabled{opacity:.5}
 }
 .equip-chip{display:inline-flex;align-items:center;gap:2px;margin:2px 4px 2px 0;padding:1px 4px 1px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface);font-size:14px}
 .equip-chip-x{border:0;background:transparent;color:var(--dim);cursor:pointer;font-size:12px;padding:2px 4px;line-height:1}
+
+/* ---------- 自動生成估價單 ---------- */
+.auto-card{overflow-y:auto}
+.auto-equip-list{flex:none;height:220px;max-height:220px}
+.auto-desc-label{display:flex;flex-direction:column;gap:4px;margin-top:12px;font-size:14px;color:var(--dim)}
+.auto-desc{width:100%;resize:vertical;min-height:56px}
+.auto-rows{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.auto-row{display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center;
+  border:1px solid var(--border);border-radius:8px;padding:8px}
+.auto-check{display:flex;align-items:center;gap:8px;min-width:0;min-height:44px}
+.auto-check input{width:20px;height:20px;flex:none}
+.auto-name{font-weight:700;overflow-wrap:anywhere}
+.auto-meta{font-size:14px;color:var(--dim)}
+.auto-badge{font-size:12px;color:var(--accent);border:1px solid var(--accent);
+  border-radius:999px;padding:2px 8px;white-space:nowrap;justify-self:start}
+.auto-qty{width:88px;min-height:44px;text-align:right}
+.auto-del{min-width:44px;min-height:44px;color:var(--danger);font-weight:700}
+@media (min-width:640px){
+  .auto-row{grid-template-columns:1fr auto auto 88px 44px}
+  .auto-badge{justify-self:auto}
+}
+
+/* 自動生成面板：收合說明、大區篩選、規格／複雜度／高空、多段管路 */
+.auto-help-toggle{display:block;width:100%;min-height:44px;margin-top:4px;
+  text-align:left;font-size:14px;line-height:20px;color:var(--dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.auto-help{font-size:14px;line-height:20px;color:var(--dim)}
+.auto-help p{margin:4px 0}
+.auto-area-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.auto-area-row button{min-height:40px;border-radius:999px;
+  border:1px solid var(--border);padding-inline:12px;font-weight:700;
+  color:var(--text);background:var(--surface);white-space:nowrap}
+.auto-area-row button.active{background:var(--accent);color:var(--on-accent);
+  border-color:var(--accent)}
+.auto-desc{overflow:hidden}
+.auto-pills-3{grid-template-columns:repeat(3,1fr)}
+.auto-pills-4{grid-template-columns:repeat(2,1fr)}
+.auto-pills-5{grid-template-columns:repeat(3,1fr)}
+@media (min-width:640px){
+  .auto-pills-4{grid-template-columns:repeat(4,1fr)}
+  .auto-pills-5{grid-template-columns:repeat(5,1fr)}
+}
+.auto-segment{border:1px solid var(--border);border-radius:8px;
+  padding:8px;margin-top:8px;display:flex;flex-direction:column;gap:8px}
+.auto-segment-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+@media (min-width:640px){.auto-segment-grid{grid-template-columns:repeat(5,1fr)}}
+.auto-meta-box{margin-top:12px;border:1px solid var(--border);
+  border-radius:8px;padding:8px 12px;font-size:14px;line-height:20px;
+  color:var(--dim)}
+.auto-meta-box p{margin:2px 0}
+.auto-remark{font-weight:400;color:var(--dim);font-size:14px}
+.auto-weight{display:flex;gap:8px;align-items:flex-start;margin-top:12px;
+  font-size:14px;line-height:20px;color:var(--dim);min-height:44px}
+.auto-weight input{width:20px;height:20px;flex:none;margin-top:2px}
+
+.badge-estimated{margin-left:4px;border-radius:4px;background:#fde8e8;
+  color:#8c1d18;padding-inline:4px;font-size:12px;line-height:16px;
+  font-weight:700;white-space:nowrap}
+.card-note{font-size:13px;line-height:18px;color:var(--dim);margin:2px 0 0}

@@ -521,9 +521,9 @@ function detailRowItem(kind, row, index){
             data-price="${kind}:${index}" data-cell="price:${kind}:${index}"
             aria-label="${esc(label)}單價（設備單價可自填）" type="number" min="0" step="any"
             placeholder="自填單價" value="${priceNum ? esc(String(Math.round(priceNum))) : ""}"></td>`
-        : `<td class="num" aria-label="${esc(label)}單價（選取後自動帶入，不可修改）">${
+        : `<td class="num${slash ? " slash" : ""}" aria-label="${esc(label)}單價（選取後自動帶入，不可修改）">${
             fitTextHtml(priceNum ? fmt(Math.round(priceNum)) : "", 4, {align: "right", edit: true})}</td>`}
-      <td class="num" data-rowtotal="${kind}:${index}" aria-label="${esc(label)}總價">${
+      <td class="num${slash && !equipRow ? " slash" : ""}" data-rowtotal="${kind}:${index}" aria-label="${esc(label)}總價">${
         fitTextHtml(total ? fmt(total) : "", 5, {align: "right", edit: true})}</td>
       <td><textarea class="field fit-text note-input" style="${fitStyle(noteFit)}"
         data-remark="${kind}:${index}" data-cell="remark:${kind}:${index}"
@@ -854,8 +854,14 @@ function renderEquipBar(){
       ? `已選設備（${list.length} 台）：${chips}<span class="dim">（設備本體廠內提供，不列採購價；可再選下一台）</span>`
       : "機械工程估價：選設備＋工作類型＋單位（可不選，用來區分多台同型設備），確認後直接加入工資列，可選多台；工程名稱請自行填寫；設備本體廠內提供，不列採購價。"}</span>
     <button type="button" class="btn-accent" id="pickEquipBtn">${list.length ? "再選一台設備" : "選設備"}</button>
+    <button type="button" class="btn-accent-outline" id="autoGenBtn">自動生成</button>
+    <button type="button" class="btn-secondary" id="sortMaterialBtn">材料整理排序</button>
+    <button type="button" class="btn-secondary" id="sortLaborBtn">工資整理排序</button>
   </div>`;
   $("pickEquipBtn").onclick = openEquipmentPicker;
+  $("autoGenBtn").onclick = openAutoGenerate;
+  $("sortMaterialBtn").onclick = () => sortDraftRows("material");
+  $("sortLaborBtn").onclick = () => sortDraftRows("labor");
   bar.querySelectorAll("[data-equip-remove]").forEach((b) => b.onclick = () => {
     draft.equipmentList.splice(Number(b.dataset.equipRemove), 1);
     const last = draft.equipmentList[draft.equipmentList.length - 1];
@@ -1237,7 +1243,7 @@ function ddItemHtml(item, idx, showCategory){
     <span>${esc(item.name)}${showCategory
       ? `<span class="cat-note">（${esc(item.category)}）</span>` : ""}</span>
     <span class="price-note">${esc(item.unit)}・${Number(item.price) === 0
-      ? "待定價" : fmt(item.price) + " 元"}</span></button>`;
+      ? "待定價" : fmt(item.price) + " 元"}${item.estimated ? "・推算待確認" : ""}</span></button>`;
 }
 function renderDropdownBody(keepScroll){
   const body = $("ddBody");
@@ -1315,10 +1321,29 @@ function dropdownKeydown(e){
 }
 function pickItem(kind, index, item){
   const rows = kind === "material" ? draft.materialRows : draft.laborRows;
+  const prevName = rows[index].name || "";
   rows[index] = {name: item.name, unit: item.unit, price: Number(item.price),
     qty: rows[index].qty, remark: autoRemark(kind, item), category: item.category};
+  /* 材料選到閥：自動帶入同管徑短管／法蘭／Packing／螺栓（法蘭口兩側各一組），
+     插入閥列後方，可自行刪除；同一列重選閥不重複帶入。 */
+  let added = 0;
+  if(kind === "material" && valveSizeOf(item.name) && !valveSizeOf(prevName)){
+    const qty = parseNonNeg(rows[index].qty) || 1;
+    const companions = valveCompanionItems(item.name, qty)
+      .filter((c) => !rows.slice(index + 1, index + 5)
+        .some((r) => (r.name || "").trim() === c.item.name.trim()));
+    companions.sort((a, b) => compareAutoRows(
+      {kind: "material", name: a.item.name, category: a.item.category},
+      {kind: "material", name: b.item.name, category: b.item.category}));
+    rows.splice(index + 1, 0, ...companions.map((c) => ({
+      name: c.item.name, unit: c.item.unit, price: Number(c.item.price),
+      qty: c.qty, remark: autoRemark("material", c.item),
+      category: c.item.category})));
+    added = companions.length;
+  }
   renderEstimate();
   queueSave();
+  if(added) setSaveStatus(`已自動帶入閥配套短管／法蘭／Packing／螺栓 ${added} 列，用不到可刪除，數量請再確認。`);
 }
 function renderDropdownFoot(){
   const foot = $("ddFoot");
@@ -1393,7 +1418,8 @@ function renderDropdownFoot(){
 }
 
 /* ---------- 選設備 ---------- */
-const normEquipText = (s) => String(s || "").replaceAll("輥", "轆").toLowerCase();
+const normEquipText = (s) => String(s || "").replaceAll("輥", "轆")
+  .replaceAll("散漿機", "碎漿機").replaceAll("散漿", "碎漿").toLowerCase();
 function equipSearchText(e){
   return normEquipText([e.name, ...(e.aliases || []), e.plant_no, e.area,
     e.subsystem, e.note, ...(e.pipeline_tags || [])].join(" "));
@@ -1533,6 +1559,1135 @@ function addEquipmentLaborRow(entry){
   setSaveStatus(labor && Number(labor.price) > 0
     ? `已加入工資列「${rowName}」數量 1 ${newRow.unit}、單價 ${fmt(labor.price)} 元（取自單價資料庫「${map.laborName}」，可在估價單上直接自填修改），備註「設備本體廠內提供」。`
     : `已加入工資列「${rowName}」數量 1 ${newRow.unit}，請直接在該列單價欄自填設備單價，備註「設備本體廠內提供」。`);
+}
+
+
+/* ---------- 自動生成估價單（同步 Muse 版規格） ----------
+   選設備＋工作類型＋一句話描述生成明細草稿；逐列標來源與信心，
+   確認才附加寫入、不覆寫工程名稱。規格判斷、複雜度、高空、
+   多段管路、支管三通／插管、氣動閥廠內提供、支撐鋼材與
+   材料／工資排序皆依 Muse 版規格；輸出格式凍結不變。 */
+const AUTO_BOLT_MAP = {
+  "1/4": ["M12 * 40螺栓連帽", 4], "3/8": ["M12 * 40螺栓連帽", 4],
+  "1/2": ["M12 * 40螺栓連帽", 4], "3/4": ["M12 * 50螺栓連帽", 4],
+  "1": ["M16 * 50螺栓連帽", 4], "1 1/4": ["M16 * 50螺栓連帽", 4],
+  "1 1/2": ["M16 * 50螺栓連帽", 4], "2": ["M16 * 50螺栓連帽", 4],
+  "2 1/2": ["M16 * 50螺栓連帽", 8], "3": ["M16 * 50螺栓連帽", 8],
+  "4": ["M16 * 55螺栓連帽", 8], "5": ["M20 * 60螺栓連帽", 8],
+  "6": ["M20 * 60螺栓連帽", 12], "8": ["M20 * 65螺栓連帽", 12],
+  "10": ["M22 * 50螺栓連帽", 16], "12": ["M22 * 55螺栓連帽", 16],
+  "14": ["M24 * 65螺栓連帽", 20], "16": ["M24 * 80螺栓連帽", 20],
+  "18": ["M24 * 90螺栓連帽", 24], "20": ["M24 * 95螺栓連帽", 24],
+};
+const AUTO_COMPLEXITY = [
+  {key: "simple", label: "簡單", factor: 1.0},
+  {key: "general", label: "一般", factor: 1.15},
+  {key: "complex", label: "複雜", factor: 1.3},
+  {key: "messy", label: "很雜亂", factor: 1.5},
+];
+const autoComplexityOf = (key) =>
+  AUTO_COMPLEXITY.find((c) => c.key === key) || AUTO_COMPLEXITY[1];
+/* 逐字稿同音容錯：校正後才解析，預覽標示校正對照 */
+const AUTO_HOMOPHONES = [
+  ["三漿機", "散漿機"], ["啟動閥", "氣動閥"], ["發蘭", "法蘭"],
+  ["焊接", "銲接"], ["應架", "鷹架"], ["推高機", "堆高機"],
+  ["調車", "吊車"], ["醬料", "漿料"], ["蒸氣", "蒸汽"],
+  ["百水", "白水"], ["超紙", "抄紙"],
+];
+const CN_NUM = {零: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5,
+  六: 6, 七: 7, 八: 8, 九: 9};
+function parseCnNumber(s){
+  if(!s) return NaN;
+  if(s.includes("點")){
+    const [a, b] = s.split("點");
+    const frac = [...(b || "")].map((c) => CN_NUM[c] ?? "").join("");
+    return Number(`${parseCnNumber(a)}.${frac}`);
+  }
+  let total = 0, current = 0, seen = false;
+  for(const ch of s){
+    if(ch in CN_NUM){ current = CN_NUM[ch]; seen = true; }
+    else if(ch === "十"){ total += (current || 1) * 10; current = 0; seen = true; }
+    else if(ch === "百"){ total += (current || 1) * 100; current = 0; seen = true; }
+    else return NaN;
+  }
+  return seen ? total + current : NaN;
+}
+function normalizeAutoText(raw){
+  let text = String(raw || "").replaceAll("”", "\"").replaceAll("″", "\"")
+    .replaceAll("＂", "\"");
+  const corrections = [];
+  const fix = (from, to) => {
+    if(text.includes(from)){
+      text = text.split(from).join(to);
+      if(!corrections.some((c) => c.from === from)) corrections.push({from, to});
+    }
+  };
+  for(const [from, to] of AUTO_HOMOPHONES) fix(from, to);
+  /* 乾燥鋼→乾燥缸（乾燥鋼管／鋼材不校正） */
+  if(/乾燥鋼(?![管材])/.test(text)){
+    text = text.replace(/乾燥鋼(?![管材])/g, "乾燥缸");
+    corrections.push({from: "乾燥鋼", to: "乾燥缸"});
+  }
+  /* 中文數字：八吋、十米、十二吋、二十米、兩個彎頭… */
+  text = text.replace(/([零一二兩三四五六七八九十百]+(?:點[零一二三四五六七八九]+)?)\s*(吋|寸|米|公尺|個|支|片|組|道|處|台|只|小時|平方)/g,
+    (m, num, unit) => {
+      const n = parseCnNumber(num);
+      if(!Number.isFinite(n)) return m;
+      corrections.push({from: m.trim(), to: `${n}${unit}`});
+      return `${n}${unit}`;
+    });
+  /* 贅字忽略（只影響解析，不影響原描述顯示） */
+  const parsed = text.replace(/那個|這個|然後|就是|幫我|麻煩|一下|啊|啦|喔|嗯|欸/g, "");
+  return {text, parsed, corrections};
+}
+function autoSizeIn(t){
+  const frac = t.match(/(\d+)\s+(\d+)\/(\d+)\s*(?:"|吋|寸|in\b)/i);
+  if(frac) return `${frac[1]} ${frac[2]}/${frac[3]}`;
+  const plainFrac = t.match(/(?<![\d/])(\d+)\/(\d+)\s*(?:"|吋|寸|in\b)/i);
+  if(plainFrac) return `${plainFrac[1]}/${plainFrac[2]}`;
+  const whole = t.match(/(\d+(?:\.\d+)?)\s*(?:"|吋|寸|in\b)/i);
+  return whole ? String(Number(whole[1])) : "";
+}
+function autoSizeNum(size){
+  const s = String(size || "").trim();
+  const m = s.match(/^(\d+)\s+(\d+)\/(\d+)/);
+  if(m) return Number(m[1]) + Number(m[2]) / Number(m[3]);
+  const f = s.match(/^(\d+)\/(\d+)/);
+  if(f) return Number(f[1]) / Number(f[2]);
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : 0;
+}
+function parseAutoDescription(text){
+  const t = String(text || "");
+  const mainClause = t.match(/主管[^，。；;]*/);
+  const size = (mainClause && autoSizeIn(mainClause[0])) || autoSizeIn(t);
+  const lenM = t.match(/(\d+(?:\.\d+)?)\s*(?:米|公尺|m\b|M\b)/);
+  const length = lenM ? Number(lenM[1]) : 0;
+  const countOf = (keys) => {
+    for(const k of keys){
+      const after = t.match(new RegExp(k + "\\s*(\\d+(?:\\.\\d+)?)\\s*(?:個|支|片|組|道|處)?"));
+      if(after) return Number(after[1]);
+      const before = t.match(new RegExp("(\\d+(?:\\.\\d+)?)\\s*(?:個|支|片|組|道|處)\\s*" + k));
+      if(before) return Number(before[1]);
+    }
+    return 0;
+  };
+  const valveType = /氣動閥/.test(t) ? "氣動閥"
+    : /逆止閥/.test(t) ? "逆止閥"
+    : /球塞閥|球閥/.test(t) ? (/牙口/.test(t) ? "牙口球塞閥" : "球塞閥")
+    : /閘刀閥|閘閥/.test(t) ? "閘刀閥"
+    : /閥/.test(t) ? "閥" : "";
+  let valves = 0, valvesExplicit = false;
+  if(valveType){
+    const after = t.match(/(?:氣動閥|閘刀閥|閘閥|球塞閥|球閥|逆止閥|閥)\s*(\d+(?:\.\d+)?)\s*(?:個|支|台|只)/);
+    const before = t.match(/(\d+(?:\.\d+)?)\s*(?:個|支|台|只)\s*(?:\d+(?:\s+\d+\/\d+|\/\d+)?\s*(?:"|吋|寸)\s*)?(?:氣動閥|閘刀閥|閘閥|球塞閥|球閥|逆止閥|閥)/);
+    valves = after ? Number(after[1]) : before ? Number(before[1]) : 1;
+    valvesExplicit = !!(after || before);
+  }
+  const qtyAfter = (keys, units) => {
+    for(const k of keys){
+      const m = t.match(new RegExp(k + "\\s*(\\d+(?:\\.\\d+)?)\\s*(?:" + units + ")"));
+      if(m) return Number(m[1]);
+    }
+    return 0;
+  };
+  /* 支管：同尺寸／明寫管徑；同尺寸管路亦視為支管接管 */
+  let branchSize = "", branchSame = false;
+  const branchM = t.match(/支管\s*(同尺寸|同徑)?\s*(\d+(?:\s+\d+\/\d+|\/\d+)?\s*(?:"|吋|寸))?/);
+  if(branchM && (branchM[1] || branchM[2])){
+    branchSame = !!branchM[1];
+    branchSize = branchSame ? size : autoSizeIn(branchM[2] || "");
+  } else if(/同尺寸/.test(t) && size){
+    branchSame = true;
+    branchSize = size;
+  }
+  return {size, length, elbows: countOf(["彎頭"]), flanges: countOf(["法蘭"]),
+          supports: countOf(["支撐", "SUPPORT"]), cuts: countOf(["切口"]),
+          welds: countOf(["銲口"]), valveType, valves, valvesExplicit,
+          branchSize, branchSame, insertPipe: /插管/.test(t),
+          craneHours: qtyAfter(["吊車"], "小時|hr|時"),
+          forkliftHours: qtyAfter(["堆高機"], "小時|hr|時"),
+          aerialHours: qtyAfter(["高空作業車", "高空車"], "小時|hr|時"),
+          scaffoldArea: qtyAfter(["鷹架"], "平方|m2|㎡"),
+          highWork: /高空|屋頂|高處/.test(t),
+          lifting: /吊裝|吊運/.test(t),
+          night: /夜間|夜班/.test(t),
+          testRun: /試車/.test(t),
+          acidWash: /酸洗/.test(t)};
+}
+/* 規格判斷：明寫優先；蒸汽／高壓／汽電／壓縮空氣／鍋爐→20S+20K，
+   漿料／白水／藥液／一般水→10S+10K；面板可指定 */
+function judgeAutoSpec(text, panelChoice){
+  const t = String(text || "");
+  if(panelChoice === "10" || panelChoice === "20")
+    return {spec: panelChoice, reason: `面板指定 ${panelChoice}S+${panelChoice}K`};
+  const explicit = t.match(/(10|20)\s*[SK]/i);
+  if(explicit) return {spec: explicit[1], reason: `描述明寫 ${explicit[0].toUpperCase()}`};
+  const high = t.match(/蒸汽|高壓|汽電|壓縮空氣|空壓|鍋爐/);
+  if(high) return {spec: "20", reason: `介質「${high[0]}」屬蒸汽／高壓類`};
+  const low = t.match(/漿料|白水|藥液|清水|製程水|冷卻水|廢水|污泥|一般/);
+  if(low) return {spec: "10", reason: `介質「${low[0]}」屬一般漿料／水類`};
+  return {spec: "10", reason: "未提介質，依一般配管判斷"};
+}
+function judgeAutoComplexity(text, panelChoice){
+  if(AUTO_COMPLEXITY.some((c) => c.key === panelChoice))
+    return {...autoComplexityOf(panelChoice), reason: "面板指定"};
+  const t = String(text || "");
+  if(/很雜亂|非常雜亂|極複雜/.test(t))
+    return {...autoComplexityOf("messy"), reason: "描述提及很雜亂"};
+  if(/繞管|雜亂|複雜|障礙多|狹窄|管線密集/.test(t))
+    return {...autoComplexityOf("complex"), reason: "描述提及繞管／雜亂，自動複雜"};
+  if(/簡單|直管直走|空曠/.test(t))
+    return {...autoComplexityOf("simple"), reason: "描述提及簡單"};
+  return {...autoComplexityOf("general"), reason: "預設一般"};
+}
+/* 高空三段：不用／高空車 4hr／高空車＋鷹架 4hr+10m2；
+   關鍵字自動選，明寫數量優先 */
+function judgeAutoHigh(text, p, panelChoice){
+  if(panelChoice === "none") return {mode: "none", reason: "面板指定不用高空"};
+  if(panelChoice === "aerial") return {mode: "aerial", reason: "面板指定高空車"};
+  if(panelChoice === "aerialScaffold")
+    return {mode: "aerialScaffold", reason: "面板指定高空車＋鷹架"};
+  const t = String(text || "");
+  if(p.scaffoldArea > 0 || /鷹架/.test(t))
+    return {mode: "aerialScaffold", reason: "描述提及鷹架"};
+  if(p.aerialHours > 0 || p.highWork)
+    return {mode: "aerial", reason: "描述提及高空／屋頂"};
+  return {mode: "none", reason: "未提及高空作業"};
+}
+/* 敘述設備辨識：541 台名稱／別名關鍵字，工作類型依最近關鍵字，
+   單位提示（如抄三）；「進某設備」只作接管端點，兼工作提及才升級；
+   網部／壓榨部通稱與堆高機／吊車不誤判；已選不重複 */
+const AUTO_GENERIC_EQUIP = ["網部", "壓榨部", "乾燥部", "堆高機", "吊車",
+  "高空作業車", "高空車", "鷹架", "紙機", "抄紙機"];
+const AUTO_WORK_KEYWORDS = [
+  ["維修拆裝", /維修|拆裝|檢修|修理|保養拆/],
+  ["更換", /更換|換新|換掉|更新/],
+  ["拆除", /拆除|拆掉|移除|廢除/],
+  ["新增安裝", /新增安裝|新裝|加裝|安裝/],
+];
+function detectAutoEquipment(text, selectedEntries, defaultWorkType){
+  const t = String(text || "").replaceAll("散漿機", "碎漿機")
+    .replaceAll("輥", "轆");
+  const selectedIds = new Set((selectedEntries || []).map((e) => String(e.id)));
+  const mentions = [];
+  for(const e of equipment || []){
+    const keys = [e.name, ...(e.aliases || [])]
+      .map((k) => String(k || "").trim().replaceAll("輥", "轆")
+        .replaceAll("散漿機", "碎漿機"))
+      .filter((k) => k.length >= 2 && !AUTO_GENERIC_EQUIP.includes(k));
+    for(const key of [...new Set(keys)]){
+      let idx = t.indexOf(key);
+      while(idx >= 0){
+        mentions.push({equip: e, key, index: idx, end: idx + key.length});
+        idx = t.indexOf(key, idx + 1);
+      }
+    }
+  }
+  /* 長關鍵字優先，去除重疊（如碎漿機進料螺旋蓋過碎漿機） */
+  mentions.sort((a, b) => (b.key.length - a.key.length) || (a.index - b.index));
+  const claimed = [];
+  const kept = [];
+  for(const m of mentions){
+    if(claimed.some(([s, e]) => m.index < e && m.end > s)) continue;
+    claimed.push([m.index, m.end]);
+    kept.push(m);
+  }
+  kept.sort((a, b) => a.index - b.index);
+  const byEquip = new Map();
+  for(const m of kept){
+    const before = t.slice(Math.max(0, m.index - 4), m.index);
+    const endpoint = /(進|進入|接至|接到|送進|送至|回至|至|到)$/.test(before.trim()) ||
+      /進$/.test(before);
+    if(!byEquip.has(m.equip.id)) byEquip.set(m.equip.id, []);
+    byEquip.get(m.equip.id).push({...m, endpoint});
+  }
+  const detected = [], endpoints = [], alreadySelected = [];
+  for(const [id, list] of byEquip){
+    const e = list[0].equip;
+    const workMention = list.find((m) => !m.endpoint);
+    if(!workMention){
+      endpoints.push(e.name.replaceAll("輥", "轆"));
+      continue;
+    }
+    if(selectedIds.has(String(id))){
+      alreadySelected.push(e.name.replaceAll("輥", "轆"));
+      continue;
+    }
+    /* 工作類型：離設備提及最近的關鍵字（同句優先） */
+    let best = null;
+    for(const [wt, re] of AUTO_WORK_KEYWORDS){
+      const g = new RegExp(re.source, "g");
+      let mm;
+      while((mm = g.exec(t))){
+        const dist = Math.min(Math.abs(mm.index - workMention.end),
+          Math.abs(workMention.index - (mm.index + mm[0].length)));
+        const sameClause = !/[，。；;]/.test(t.slice(
+          Math.min(mm.index, workMention.index),
+          Math.max(mm.index, workMention.end)));
+        const score = dist + (sameClause ? 0 : 1000);
+        if(!best || score < best.score) best = {wt, score};
+      }
+    }
+    const workType = best && best.score < 1000 ? best.wt
+      : (WORK_TYPES.includes(defaultWorkType) ? defaultWorkType : "更換");
+    /* 單位提示：設備前方最近的單位名稱（如抄三靴式壓榨） */
+    let unit = "";
+    const beforeText = t.slice(Math.max(0, workMention.index - 10),
+      workMention.index);
+    for(const u of ALL_UNITS) if(beforeText.includes(u)) unit = u;
+    detected.push({
+      entry: {id: e.id, name: e.name.replaceAll("輥", "轆"), area: e.area,
+        system: e.subsystem || "", workType, unit, fromText: true},
+      matched: list[0].key, workType, unit});
+  }
+  return {detected, endpoints, alreadySelected};
+}
+function findCatalogItem(kind, name){
+  return (catalog[kind] || []).find((x) => x.name.trim() === name.trim()) || null;
+}
+function findAutoItem(kind, names, pattern){
+  for(const n of names || []){
+    const it = findCatalogItem(kind, n);
+    if(it) return it;
+  }
+  if(pattern)
+    return (catalog[kind] || []).find((x) => pattern.test(x.name.trim())) || null;
+  return null;
+}
+/* 材料名稱不帶長度（固定長度規格如立布 100mm、U BOLT 規格保留），
+   長度寫備註 */
+function cleanAutoMaterialName(name){
+  return String(name || "").trim()
+    .replace(/\(\d+(?:\.\d+)?M\)/gi, "")
+    .replace(/\*\d+(?:\.\d+)?M(?=\s|\(|$)/gi, "")
+    .trim();
+}
+function autoRow(kind, item, qty, source, confidence, remark, extra){
+  if(!item) return null;
+  return {kind, name: kind === "material"
+      ? cleanAutoMaterialName(item.name) : String(item.name).trim(),
+    unit: item.unit, price: Number(item.price) || 0,
+    qty, category: item.category || "",
+    source: item.estimated ? `${source}・推算待確認` : source,
+    confidence: item.estimated ? "低" : confidence,
+    remark: remark !== undefined ? remark : autoRemark(kind, item),
+    checked: true, ...(extra || {})};
+}
+function autoSynthRow(kind, name, unit, qty, source, confidence, remark, extra){
+  return {kind, name, unit, price: 0, qty, category: "", source, confidence,
+    remark: remark || "", checked: true, ...(extra || {})};
+}
+/* 閥配套：同管徑搭接短管＋法蘭＋Packing＋螺栓，法蘭口閥兩側各一組；
+   規格跟閥名 10K／20K 同步（20K 配 20S 短管） */
+function valveSizeOf(name){
+  const n = String(name || "").trim();
+  if(!n.includes("閥")) return "";
+  const m = n.match(/^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)"/);
+  return m ? m[1].replace(/\s+/, " ") : "";
+}
+function valveSides(name){
+  const n = String(name || "");
+  if(n.includes("牙口")) return 1;
+  return (n.includes("法蘭口") || /10K|20K/.test(n)) ? 2 : 1;
+}
+function valveCompanionItems(valveName, valveQty){
+  const size = valveSizeOf(valveName);
+  if(!size) return [];
+  const spec = /20K/.test(valveName) ? "20" : "10";
+  const sets = valveSides(valveName) * (parseNonNeg(valveQty) || 1);
+  const out = [];
+  const add = (item, qty) => { if(item) out.push({item, qty}); };
+  add(findAutoItem("material", [`${size}"*${spec}S 搭接短管(SUS304)`]), sets);
+  add(findAutoItem("material", [`${size}"*${spec}K 法蘭(SS400)`]), sets);
+  add(findAutoItem("material", [`${size}"*${spec}K*3t Packing(PTFE)`]), sets);
+  const bolt = AUTO_BOLT_MAP[size];
+  if(bolt) add(findCatalogItem("material", bolt[0]), sets * bolt[1]);
+  return out;
+}
+/* ---------- 排序：材料設備→閥→管→管件→其他（同類管徑大到小）；
+   工資設備→直管→加工→零件裝配→工具機（同類尺寸小到大） ---------- */
+function autoRowSizeNum(name){
+  const m = String(name || "").match(/^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)"/);
+  return m ? autoSizeNum(m[1]) : 0;
+}
+function materialSortRank(row){
+  const n = row.name || "", cat = row.category || "";
+  if(cat.includes("設備") || n.includes("設備本體")) return 0;
+  if(n.includes("閥")) return 1;
+  if(/鋼管|不銹鋼管|碳鋼管|軟管/.test(n)) return 2;
+  if(/彎頭|三通|搭接短管|法蘭|Packing|大小頭|立布|由任|由令|管帽|卜申|內牙接頭|伸縮接頭/.test(n)) return 3;
+  return 4;
+}
+function laborSortRank(row){
+  const n = (row.name || "").trim(), cat = row.category || "";
+  if(cat === "設備拆裝") return 0;
+  if(EQUIP_FEE_NAMES.includes(n) || /堆高機|吊車|高空作業車|鷹架搭設/.test(n)) return 4;
+  if(n.includes("直管裝配")) return 1;
+  if(/銲口|切口|插管|法蘭銲接|牙口彎頭/.test(n)) return 2;
+  return 3; /* 閥安裝／軟管／管架／SUPPORT／U BOLT／牙口／由令／特殊製作 */
+}
+function compareAutoRows(a, b){
+  if(a.kind !== b.kind) return a.kind === "material" ? -1 : 1;
+  if(a.kind === "material"){
+    const r = materialSortRank(a) - materialSortRank(b);
+    if(r) return r;
+    const s = autoRowSizeNum(b.name) - autoRowSizeNum(a.name);
+    if(s) return s;
+  } else {
+    const r = laborSortRank(a) - laborSortRank(b);
+    if(r) return r;
+    const s = autoRowSizeNum(a.name) - autoRowSizeNum(b.name);
+    if(s) return s;
+  }
+  return 0; /* 同類同尺寸保持原順序（stable sort） */
+}
+const sortAutoRows = (rows) => [...rows].sort(compareAutoRows);
+/* 編輯頁整理排序：只排非空白列，空白列留最後；既有草稿不強制重排，
+   按按鈕才排 */
+function sortDraftRows(kind){
+  const arr = kind === "material" ? draft.materialRows : draft.laborRows;
+  const filled = arr.filter((r) => String(r.name || "").trim());
+  const blanks = arr.filter((r) => !String(r.name || "").trim());
+  const sorted = filled.map((r) => ({...r, kind})).sort(compareAutoRows)
+    .map(({kind: _k, ...r}) => r);
+  const target = kind === "material" ? "materialRows" : "laborRows";
+  draft[target] = [...sorted, ...blanks];
+  renderEstimate();
+  queueSave();
+  setSaveStatus(kind === "material"
+    ? "材料已整理排序：設備→閥→管→管件→其他，同類管徑大到小。"
+    : "工資已整理排序：設備→直管→加工→零件裝配→工具機，同類尺寸小到大。");
+}
+/* 同規格合併：同名同單位同單價合併數量，分組標示併列 */
+function mergeAutoRows(rows){
+  const out = [], map = new Map();
+  const confRank = {高: 3, 中: 2, 低: 1};
+  for(const r of rows){
+    const key = [r.kind, r.name, r.unit, r.price].join("|");
+    const exist = map.get(key);
+    if(!exist){
+      const copy = {...r};
+      map.set(key, copy);
+      out.push(copy);
+      continue;
+    }
+    exist.qty = Math.round((parseNonNeg(exist.qty) + parseNonNeg(r.qty)) * 10) / 10;
+    if(r.group && exist.group && !exist.group.includes(r.group))
+      exist.group = `${exist.group}＋${r.group}`;
+    else if(r.group && !exist.group) exist.group = r.group;
+    if((confRank[r.confidence] || 2) < (confRank[exist.confidence] || 2))
+      exist.confidence = r.confidence;
+    exist.explicit = !!(exist.explicit && r.explicit);
+    if(/鋼管|不銹鋼管|碳鋼管/.test(exist.name))
+      exist.remark = `約${exist.qty}M`;
+  }
+  return out;
+}
+/* 高空加權：分散隱含，只增推算工資數量（單列≤20%），明寫數量不增，
+   工資單價不改，零星 10% 上限不併入，估價單不顯示加權字樣 */
+function applyAutoHighWeight(rows, mode){
+  const rate = mode === "aerialScaffold" ? 0.20 : mode === "aerial" ? 0.15 : 0;
+  if(!rate) return {rows, rate: 0, before: 0, after: 0};
+  let before = 0, after = 0;
+  const out = rows.map((r) => {
+    if(r.kind !== "labor" || r.explicit || r.category === "設備拆裝" ||
+       EQUIP_FEE_NAMES.includes(r.name.trim())) return r;
+    const qty = parseNonNeg(r.qty);
+    if(qty <= 0) return r;
+    before += Math.round(qty * r.price);
+    const scaled = qty * (1 + rate);
+    const isLength = r.unit === "M" || r.unit === "hr";
+    const newQty = isLength ? Math.round(scaled * 10) / 10
+      : Math.max(qty, Math.round(scaled));
+    after += Math.round(newQty * r.price);
+    return {...r, qty: newQty, weighted: true};
+  });
+  return {rows: out, rate, before, after};
+}
+function autoSegmentRows(seg, ctx){
+  const rows = [];
+  const push = (r) => { if(r) rows.push({...r, group: seg.label}); };
+  const s = seg.size, spec = seg.spec, L = seg.length;
+  const f = seg.complexity.factor;
+  const conf = f >= 1.3 ? "低" : "中";
+  const scaled = (base) => Math.max(1, Math.round(base * f));
+  const elbows = seg.elbows || scaled(2);
+  const flangePairs = seg.flanges ? Math.ceil(seg.flanges / 2) : scaled(2);
+  const flanges = seg.flanges || flangePairs * 2;
+  const supports = seg.supports || Math.max(1, Math.ceil(L / 6));
+  const cuts = seg.cuts || scaled(2);
+  let welds = seg.welds || Math.round(
+    (Math.ceil(L / 6) + elbows * 2 + flanges) * f);
+  if(seg.tee) welds += seg.welds ? 0 : 2;
+  const mat = (names, pattern, qty, confidence, remark, extra) =>
+    push(autoRow("material", findAutoItem("material", names, pattern),
+      qty, "數量推算", confidence, remark, extra));
+  const lab = (names, pattern, qty, confidence, remark, extra) =>
+    push(autoRow("labor", findAutoItem("labor", names, pattern),
+      qty, "數量推算", confidence, remark, extra));
+  /* 明寫管長材料不放大：10M 就是 10M */
+  mat([`${s}"*${spec}S 不銹鋼管(SUS304)`], null, L, "中", `約${L}M`,
+    {explicit: true});
+  mat([`${s}"*${spec}S 90ﾟ銲接彎頭(SUS304)`], null, elbows,
+    seg.elbows ? "中" : conf, undefined, {explicit: !!seg.elbows});
+  if(seg.tee === "equal"){
+    mat([`${s}"*${spec}S 同徑三通(SUS304)`],
+      new RegExp(`^${s.replace("/", "\\/")}"\\*${spec}S.*三通`), 1, "中",
+      "同尺寸支管用等徑三通", {explicit: true});
+  } else if(seg.tee === "reducer"){
+    const item = findAutoItem("material",
+      [`${seg.mainSize}"*${s}"*${spec}S 異徑三通(SUS304)`,
+       `${seg.mainSize}"*${s}" 異徑三通(SUS304)`],
+      /異徑三通/);
+    if(item) push(autoRow("material", item, 1, "數量推算", "中",
+      "支管小於主管用異徑三通", {explicit: true}));
+    else mat([`${seg.mainSize}"*${s}"*${spec}S 不銹鋼銲接同心大小頭(SUS304)`],
+      null, 1, "低", "異徑三通（資料庫無此項，暫以大小頭替代待確認）",
+      {explicit: true});
+  }
+  mat([`${s}"*${spec}S 搭接短管(SUS304)`], null, flanges, conf);
+  mat([`${s}"*${spec}K 法蘭(SS400)`], null, flanges,
+    seg.flanges ? "中" : conf, undefined, {explicit: !!seg.flanges});
+  mat([`${s}"*${spec}K*3t Packing(PTFE)`], null, flangePairs, conf);
+  const bolt = AUTO_BOLT_MAP[s];
+  if(bolt) mat([bolt[0]], null, flangePairs * bolt[1], conf);
+  /* 支撐鋼材：SUPPORT 每 6 米一組無條件進位；槽鐵／角鐵 KG 計價，
+     預設 SS400，不鏽鋼支撐才 SUS304；備註只顯示約幾 M */
+  const sizeNum = autoSizeNum(s);
+  const steelRemark = `約${Math.round(supports * 1.5 * 10) / 10}M`;
+  const channelKg = Math.round(12 * supports * f);
+  const angleKg = Math.round(6 * supports * f);
+  const stainless = ctx.stainlessSupport;
+  const angleItem = stainless
+    ? findAutoItem("material", ["不鏽鋼角鐵50*50*5t(SUS304)"],
+        /角鐵50\*50.*SUS304|角鋼50\*50.*SUS304/)
+    : findAutoItem("material", ["角鐵50*50*5t(SS400)", "等邊角鐵50*50*5t(SS400)"],
+        /角鐵50\*50|角鋼50\*50/);
+  const pushAngle = () => {
+    if(angleItem) push(autoRow("material", angleItem, angleKg,
+      "數量推算", conf, steelRemark));
+    else push(autoSynthRow("material",
+      stainless ? "角鐵50*50*5t(SUS304)" : "角鐵50*50*5t(SS400)", "KG",
+      angleKg, "數量推算", "低", steelRemark));
+  };
+  if(sizeNum > 4){
+    const channelSpec = sizeNum >= 12 ? "150*75*6.5t" : "100*50*5t";
+    const channelItem = stainless
+      ? findAutoItem("material",
+          [`不鏽鋼槽鐵${channelSpec}(SUS304)`, `不鏽鋼槽鐵${channelSpec.replace("t", "MM")}(SUS304)`],
+          /不銹鋼槽鐵|不鏽鋼槽鐵/)
+      : findAutoItem("material",
+          [`槽鐵${channelSpec}(SS400)`, `槽鐵${channelSpec}(6M)(SS400)`],
+          new RegExp(`槽鐵${channelSpec.replace(/\*/g, "\\*")}`));
+    if(channelItem) push(autoRow("material", channelItem, channelKg,
+      "數量推算", conf, steelRemark));
+    else push(autoSynthRow("material",
+      stainless ? `槽鐵${channelSpec}(SUS304)` : `槽鐵${channelSpec}(SS400)`,
+      "KG", channelKg, "數量推算", "低", steelRemark));
+  }
+  pushAngle();
+  mat([`${s}"U BOLT(M20*248mm)(SUS304)`],
+    new RegExp(`^${s.replace("/", "\\/")}"U BOLT`), supports, conf);
+  /* 工資：銲口／直管裝配／切口／SUPPORT，複雜度連動推算數量 */
+  lab([`${s}"銲口(氬銲)`], null, welds, seg.welds ? "中" : conf,
+    undefined, {explicit: !!seg.welds});
+  lab([`${s}"直管裝配`], null, Math.round(L * f * 10) / 10, conf);
+  lab([`${s}"切口`], null, cuts, seg.cuts ? "中" : conf,
+    undefined, {explicit: !!seg.cuts});
+  lab([`${s}"SUPPORT製作安裝`], null, supports,
+    seg.supports ? "中" : conf, undefined, {explicit: !!seg.supports});
+  lab([`${s}"U BOLT 裝配`], null, supports, conf);
+  if(seg.insertPipe){
+    lab([`${seg.insertSize || s}"90ﾟ插管`, `${seg.insertSize || s}"45ﾟ插管`], null, 1, "中",
+      "支管小於主管，明寫插管", {explicit: true});
+  }
+  /* 閥：本體＋配套短管／法蘭／Packing／螺栓＋安裝工資；
+     氣動閥廠內提供不計價（單價總價斜線），小管牙口不分規格 */
+  if(seg.valves > 0 && seg.valveType){
+    const smallThreaded = sizeNum <= 2;
+    let valveName = "", laborNames = [];
+    if(seg.valveType === "氣動閥"){
+      valveName = `${s}"${spec}K 氣動閥(SUS304)`;
+      laborNames = [`${s}"氣動閥安裝`];
+    } else if(seg.valveType === "逆止閥"){
+      valveName = `${s}"${spec}K 橫式逆止閥(SUS304)`;
+      laborNames = [`${s}"逆止閥安裝`];
+    } else if(seg.valveType === "牙口球塞閥" || smallThreaded){
+      valveName = `${s}"10K 手動牙口全流量球塞閥(SUS316)二片式`;
+      laborNames = [`${s}"牙口球塞閥安裝`];
+    } else if(seg.valveType === "球塞閥"){
+      valveName = `${s}"${spec}K 手動法蘭口球塞閥(SUS304)`;
+      laborNames = [`${s}"手動法蘭口球塞閥安裝`];
+    } else {
+      valveName = `${s}"${spec}K 手動法蘭口閘刀閥(SUS304)`;
+      laborNames = [`${s}"手動法蘭口閘刀閥安裝`];
+    }
+    const valveItem = findAutoItem("material", [valveName],
+      seg.valveType === "氣動閥"
+        ? new RegExp(`^${s.replace("/", "\\/")}".*氣動閥`) : null);
+    const valveConf = seg.valveType === "閥" ? "低" : "中";
+    if(seg.valveType === "氣動閥"){
+      /* 廠內提供：單價 0、備註廠內提供，紙面單價總價畫斜線不計價 */
+      if(valveItem) push({...autoRow("material", valveItem, seg.valves,
+        "數量推算", valveConf, "廠內提供",
+        {explicit: !!seg.valvesExplicit}), price: 0});
+      else push(autoSynthRow("material", valveName, "只", seg.valves,
+        "數量推算", valveConf, "廠內提供",
+        {explicit: !!seg.valvesExplicit}));
+    } else if(valveItem){
+      push(autoRow("material", valveItem, seg.valves, "數量推算", valveConf,
+        undefined, {explicit: !!seg.valvesExplicit}));
+    }
+    const companionBase = valveItem ? valveItem.name : valveName;
+    for(const c of valveCompanionItems(companionBase, seg.valves))
+      push(autoRow("material", c.item, c.qty, "數量推算", "中"));
+    const laborItem = findAutoItem("labor", laborNames);
+    if(laborItem) push(autoRow("labor", laborItem, seg.valves,
+      "數量推算", "中", undefined, {explicit: !!seg.valvesExplicit}));
+    else if(seg.valveType === "氣動閥")
+      push(autoSynthRow("labor", `${s}"氣動閥安裝`, "只", seg.valves,
+        "數量推算", "低", "", {explicit: !!seg.valvesExplicit}));
+  }
+  return rows;
+}
+function parseAutoSegments(parsedText, p, opts){
+  const panelSegs = (opts.segments || []).filter((sg) =>
+    sg && (String(sg.content || "").trim() || sg.size || sg.length));
+  if(panelSegs.length){
+    return panelSegs.map((sg, i) => {
+      const content = normalizeAutoText(sg.content || "").parsed;
+      const sp = parseAutoDescription(content);
+      const specJudge = judgeAutoSpec(content || parsedText, opts.specMode);
+      return {label: sg.label || `第${i + 1}段`,
+        content, size: sg.size || sp.size || p.size,
+        length: parseNonNeg(sg.length) || sp.length,
+        valveType: sg.valveType || sp.valveType,
+        valves: parseNonNeg(sg.valves) || sp.valves,
+        valvesExplicit: parseNonNeg(sg.valves) > 0 || sp.valvesExplicit,
+        elbows: sp.elbows, flanges: sp.flanges, supports: sp.supports,
+        cuts: sp.cuts, welds: sp.welds,
+        complexity: judgeAutoComplexity(content || parsedText,
+          sg.complexity && sg.complexity !== "auto" ? sg.complexity
+            : opts.complexityMode),
+        spec: specJudge.spec, specReason: specJudge.reason};
+    }).filter((sg) => sg.size && sg.length > 0);
+  }
+  /* 描述多段：每個子句各有管徑＋長度時分段，規格逐段判斷 */
+  const clauses = parsedText.split(/[，。；;]/).map((c) => c.trim())
+    .filter(Boolean);
+  const clauseSegs = clauses.map((c) => ({clause: c, sp: parseAutoDescription(c)}))
+    .filter((x) => x.sp.size && x.sp.length > 0);
+  const complexity = judgeAutoComplexity(parsedText, opts.complexityMode);
+  if(clauseSegs.length >= 2){
+    return clauseSegs.map((x, i) => {
+      const specJudge = judgeAutoSpec(x.clause, opts.specMode);
+      return {label: i === 0 ? "主管" : `第${i + 1}段`, content: x.clause,
+        size: x.sp.size, length: x.sp.length,
+        valveType: x.sp.valveType, valves: x.sp.valves,
+        valvesExplicit: x.sp.valvesExplicit,
+        elbows: x.sp.elbows, flanges: x.sp.flanges,
+        supports: x.sp.supports, cuts: x.sp.cuts, welds: x.sp.welds,
+        complexity: judgeAutoComplexity(x.clause, opts.complexityMode),
+        spec: specJudge.spec, specReason: specJudge.reason};
+    });
+  }
+  if(!p.size || !(p.length > 0)) return [];
+  const specJudge = judgeAutoSpec(parsedText, opts.specMode);
+  const seg = {label: "主管", content: parsedText, size: p.size,
+    length: p.length, valveType: p.valveType, valves: p.valves,
+    valvesExplicit: p.valvesExplicit, elbows: p.elbows,
+    flanges: p.flanges, supports: p.supports, cuts: p.cuts, welds: p.welds,
+    complexity, spec: specJudge.spec, specReason: specJudge.reason};
+  /* 支管接管：同尺寸必須等徑三通不能插管；支管較小才可插管／
+     異徑三通，明寫插管才插管 */
+  if(p.branchSize){
+    if(autoSizeNum(p.branchSize) >= autoSizeNum(p.size)){
+      seg.tee = "equal";
+      seg.branchNote = "同尺寸支管不能插管，用等徑三通";
+    } else if(p.insertPipe){
+      seg.insertPipe = true;
+      seg.insertSize = p.branchSize;
+      seg.branchNote = "支管小於主管且明寫插管，用插管";
+    } else {
+      seg.tee = "reducer";
+      seg.mainSize = p.size;
+      seg.size = p.size;
+      seg.branchNote = "支管小於主管，用異徑三通";
+      /* 異徑三通以支管尺寸標示：另加一列處理 */
+      seg.reducerBranch = p.branchSize;
+    }
+  }
+  return [seg];
+}
+function generateAutoRows(entries, description, opts){
+  opts = opts || {};
+  const norm = normalizeAutoText(description);
+  const parsedText = norm.parsed;
+  const p = parseAutoDescription(parsedText);
+  const detectedInfo = detectAutoEquipment(parsedText, entries,
+    opts.workTypeDefault);
+  const allEntries = [...(entries || []),
+    ...detectedInfo.detected.map((d) => d.entry)];
+  const rows = [];
+  const push = (r) => { if(r) rows.push(r); };
+  const equipLabor = (entry, laborName, suffix) => {
+    const item = catalog.labor.find((i) => i.category === "設備拆裝" && i.name === laborName)
+      || findCatalogItem("labor", laborName);
+    const unit = validUnit(entry.unit);
+    const name = `${unit ? unit + " " : ""}${String(entry.name).replaceAll("輥", "轆")}${suffix}`;
+    push({kind: "labor", name, unit: item?.unit || "台",
+      price: item ? Number(item.price) || 0 : 0, qty: 1,
+      category: "設備拆裝", source: entry.fromText ? "敘述辨識" : "工程模板",
+      confidence: "高", remark: "設備本體廠內提供", checked: true,
+      explicit: true});
+  };
+  const fee = (name, qty, confidence, explicit) => {
+    const exist = rows.find((r) => r.kind === "labor" && r.name.trim() === name);
+    if(exist){
+      if(qty > 0) exist.qty = qty;
+      if(explicit) exist.explicit = true;
+      if(confidence === "中" && exist.confidence === "低") exist.confidence = "中";
+      return;
+    }
+    push(autoRow("labor", findCatalogItem("labor", name), qty, "設備費用",
+      confidence, "", {explicit: !!explicit}));
+  };
+  const workTypes = new Set();
+  for(const entry of allEntries){
+    const wt = WORK_TYPES.includes(entry.workType) ? entry.workType : "更換";
+    workTypes.add(wt);
+    if(wt === "更換"){
+      equipLabor(entry, "設備拆除", "拆除");
+      equipLabor(entry, "設備安裝", "安裝");
+      equipLabor(entry, "校正／試車配合", "校正試車");
+    } else if(wt === "新增安裝"){
+      equipLabor(entry, "設備安裝", "安裝");
+      equipLabor(entry, "校正／試車配合", "校正試車");
+    } else if(wt === "拆除"){
+      equipLabor(entry, "設備拆除", "拆除");
+    } else {
+      equipLabor(entry, "設備拆裝", "拆裝");
+      equipLabor(entry, "校正／試車配合", "校正試車");
+    }
+  }
+  if(workTypes.has("更換")){ fee("吊車費用", 4, "中"); fee("堆高機", 4, "中"); }
+  if(workTypes.has("新增安裝")){ fee("吊車費用", 4, "中"); fee("堆高機", 4, "中"); }
+  if(workTypes.has("拆除")){ fee("吊車費用", 4, "中"); fee("堆高機", 2, "中"); }
+  /* 管路段：逐段生成、同規格合併、分組標示 */
+  const segments = parseAutoSegments(parsedText, p, opts);
+  const ctx = {stainlessSupport: /不鏽鋼支撐|不銹鋼支撐|SUS304支撐/.test(parsedText)};
+  let segRows = [];
+  for(const seg of segments){
+    if(seg.tee === "reducer" && seg.reducerBranch){
+      const mainSeg = {...seg, tee: null};
+      segRows.push(...autoSegmentRows(mainSeg, ctx));
+      const item = findAutoItem("material",
+        [`${seg.mainSize}"*${seg.reducerBranch}"*${seg.spec}S 異徑三通(SUS304)`],
+        /異徑三通/);
+      if(item) segRows.push({...autoRow("material", item, 1, "數量推算",
+        "中", "支管小於主管用異徑三通", {explicit: true}), group: seg.label});
+      else {
+        const alt = findAutoItem("material",
+          [`${seg.mainSize}"*${seg.reducerBranch}"*${seg.spec}S 不銹鋼銲接同心大小頭(SUS304)`]);
+        if(alt) segRows.push({...autoRow("material", alt, 1, "數量推算",
+          "低", "異徑三通（資料庫無此項，暫以大小頭替代待確認）",
+          {explicit: true}), group: seg.label});
+      }
+    } else {
+      segRows.push(...autoSegmentRows(seg, ctx));
+    }
+  }
+  /* 無管長但有閥：仍帶閥本體＋配套＋安裝（以描述管徑） */
+  if(!segments.length && p.size && p.valves > 0){
+    const specJudge = judgeAutoSpec(parsedText, opts.specMode);
+    const valveSeg = {label: "閥", size: p.size, length: 0,
+      valveType: p.valveType, valves: p.valves,
+      valvesExplicit: p.valvesExplicit, spec: specJudge.spec,
+      complexity: judgeAutoComplexity(parsedText, opts.complexityMode)};
+    const onlyValve = autoSegmentRows({...valveSeg, length: 6}, ctx)
+      .filter((r) => r.name.includes("閥") || /搭接短管|法蘭\(|Packing|螺栓連帽/.test(r.name));
+    segRows.push(...onlyValve);
+  }
+  rows.push(...mergeAutoRows(segRows));
+  /* 高空三段與輔助關鍵字 */
+  const high = judgeAutoHigh(parsedText, p, opts.highMode);
+  if(high.mode === "aerial" || high.mode === "aerialScaffold"){
+    fee("高空作業車費用", p.aerialHours || 4, "中", p.aerialHours > 0);
+    if(high.mode === "aerialScaffold")
+      fee("鷹架搭設", p.scaffoldArea || 10, "中", p.scaffoldArea > 0);
+  }
+  if(p.lifting || p.craneHours > 0 || p.forkliftHours > 0){
+    fee("吊車費用", p.craneHours || 4, "中", p.craneHours > 0);
+    fee("堆高機", p.forkliftHours || 4, "中", p.forkliftHours > 0);
+  }
+  if(p.testRun && !rows.some((r) => r.name.includes("校正試車"))){
+    const item = catalog.labor.find((i) => i.category === "設備拆裝" &&
+      i.name === "校正／試車配合") || findCatalogItem("labor", "校正／試車配合");
+    if(item) push({kind: "labor", name: item.name, unit: item.unit || "式",
+      price: Number(item.price) || 0, qty: 1, category: "設備拆裝",
+      source: "工程模板", confidence: "中", remark: "配合試車", checked: true,
+      explicit: true});
+  }
+  if(p.night){
+    for(const r of rows.filter((x) => x.kind === "labor" &&
+        !EQUIP_FEE_NAMES.includes(x.name.trim())))
+      if(!String(r.remark || "").includes("夜間加班"))
+        r.remark = r.remark ? `${r.remark}；含夜間加班` : "含夜間加班";
+  }
+  if(p.acidWash){
+    const welds = rows.filter((r) => r.name.includes("銲口"));
+    if(welds.length){
+      for(const r of welds) r.remark = "含酸洗,不得以噴塗及拋光處理";
+    } else {
+      for(const r of rows.filter((x) => x.kind === "labor" &&
+          !EQUIP_FEE_NAMES.includes(x.name.trim())))
+        if(!String(r.remark || "").includes("酸洗"))
+          r.remark = r.remark ? `${r.remark}；含酸洗` : "含酸洗";
+    }
+  }
+  const sorted = sortAutoRows(rows);
+  const weight = applyAutoHighWeight(sorted,
+    opts.weightEnabled === false ? "none" : high.mode);
+  const result = sortAutoRows(weight.rows);
+  result.meta = {
+    corrections: norm.corrections,
+    detected: detectedInfo.detected,
+    endpoints: detectedInfo.endpoints,
+    alreadySelected: detectedInfo.alreadySelected,
+    entries: allEntries,
+    segments: segments.map((sg) => ({label: sg.label, size: sg.size,
+      length: sg.length, spec: sg.spec, specReason: sg.specReason,
+      complexity: sg.complexity, branchNote: sg.branchNote || ""})),
+    complexity: judgeAutoComplexity(parsedText, opts.complexityMode),
+    high,
+    weight: {rate: weight.rate, before: weight.before, after: weight.after,
+      enabled: opts.weightEnabled !== false},
+    parsed: p,
+  };
+  return result;
+}
+function appendAutoRows(rows, entries){
+  /* 自動生成確認寫入時清理：工資預帶設備費用列數量空白者用不到移除
+     （生成已帶入同名列時也避免與預帶空白列重複）；已填數量保留。
+     寫入順序與預覽一致（材料／工資各自排序後附加）。 */
+  const beforeFees = draft.laborRows.length;
+  draft.laborRows = draft.laborRows.filter((r) =>
+    !(EQUIP_FEE_NAMES.includes(String(r.name || "").trim()) &&
+      parseNonNeg(r.qty) === 0));
+  const removedFees = beforeFees - draft.laborRows.length;
+  let mat = 0, lab = 0;
+  for(const r of sortAutoRows(rows)){
+    const target = r.kind === "material" ? draft.materialRows : draft.laborRows;
+    const row = {name: r.name, unit: r.unit, price: r.price, qty: r.qty,
+      remark: r.remark || "", category: r.category || ""};
+    const blankIdx = target.findIndex((x) => !String(x.name || "").trim());
+    if(blankIdx >= 0) target[blankIdx] = row; else target.push(row);
+    if(r.kind === "material") mat++; else lab++;
+  }
+  for(const e of entries || []){
+    if(!draft.equipmentList.some((x) => x.id === e.id && x.unit === e.unit &&
+        x.workType === e.workType)) draft.equipmentList.push(e);
+  }
+  const last = draft.equipmentList[draft.equipmentList.length - 1];
+  draft.equipment = last || null;
+  draft.workType = last ? (last.workType || "") : draft.workType;
+  return {mat, lab, removedFees};
+}
+function openAutoGenerate(){
+  let entries = (draft.equipmentList || []).map((e) => ({...e}));
+  let workType = draft.workType || "更換";
+  let unit = "";
+  let area = "";
+  let specMode = "auto", complexityMode = "auto", highMode = "auto";
+  let weightEnabled = true;
+  let panelSegments = [];
+  let genRows = null;
+  const areas = [...new Set(equipment.map((e) => e.area))];
+  const areaCount = (a) => equipment.filter((e) => e.area === a).length;
+  openModal(`<div class="modal-card w-xl picker-card auto-card" role="dialog" aria-modal="true" aria-label="自動生成估價單">
+    <div class="picker-head"><h2>自動生成估價單</h2>
+      <button type="button" id="agClose">關閉 ✕</button></div>
+    <button type="button" class="auto-help-toggle" id="agHelpToggle"
+      aria-expanded="false">說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開</button>
+    <div class="auto-help hidden" id="agHelp">
+      <p>選設備（可多台）＋工作類型＋一句話描述，生成明細草稿預覽；逐列勾選、改數量後確認附加到目前估價單，不覆寫表頭與工程名稱。設備列單價加入後在估價單上自填。</p>
+      <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
+    </div>
+    <div style="margin-top:12px"><input class="manager-input" id="agSearch"
+      placeholder="搜尋設備名稱、別名或廠內編號，點選加入（可多台）…" aria-label="搜尋設備"></div>
+    <div class="auto-area-row" id="agAreas" role="group" aria-label="依大區篩選設備">
+      <button type="button" data-ag-area="" class="active" aria-pressed="true">全部（${fmt(equipment.length)} 台）</button>
+      ${areas.map((a) => `<button type="button" data-ag-area="${esc(a)}"
+        aria-pressed="false">${esc(a)}（${areaCount(a)} 台）</button>`).join("")}
+    </div>
+    <p class="picker-status" id="agCount" role="status"></p>
+    <div class="picker-list auto-equip-list" id="agList"></div>
+    <p class="work-label">工作類型（套用到新加入的設備）</p>
+    <div class="work-pills" id="agWork">
+      ${WORK_TYPES.map((w) => `<button type="button" data-work="${w}"
+        class="${w === workType ? "active" : ""}" aria-pressed="${w === workType}">${w}</button>`).join("")}
+    </div>
+    <div id="agUnit">
+      <div class="unit-head"><p class="work-label">單位（可不選）</p>
+        <button type="button" data-unit="" class="unit-none active" aria-pressed="true">不選單位</button></div>
+      <div class="unit-grid">
+        ${UNIT_GROUPS.map((g) => `<div class="unit-col">
+          <span class="unit-group-label">${esc(g.group)}</span>
+          ${g.units.map((u) => `<button type="button" data-unit="${esc(u)}" aria-pressed="false">${esc(u)}</button>`).join("")}
+        </div>`).join("")}
+      </div>
+    </div>
+    <p class="picker-chosen" id="agChosen" role="status"></p>
+    <label class="auto-desc-label">一句話描述
+      <textarea class="manager-input auto-desc" id="agDesc" rows="2"
+        placeholder="例如：抄三靴式壓榨機更換，主管 8 吋拉一隻同尺寸管路 10M 進散漿機，中間加氣動閥控制，屋頂高空作業"></textarea></label>
+    <p class="work-label">規格判斷</p>
+    <div class="work-pills auto-pills-3" id="agSpec">
+      <button type="button" data-spec="auto" class="active" aria-pressed="true">自動判斷</button>
+      <button type="button" data-spec="10" aria-pressed="false">10S+10K</button>
+      <button type="button" data-spec="20" aria-pressed="false">20S+20K</button>
+    </div>
+    <p class="work-label">複雜度</p>
+    <div class="work-pills auto-pills-5" id="agComplexity">
+      <button type="button" data-complexity="auto" class="active" aria-pressed="true">自動（一般）</button>
+      ${AUTO_COMPLEXITY.map((c) => `<button type="button" data-complexity="${c.key}"
+        aria-pressed="false">${c.label} ${c.factor}</button>`).join("")}
+    </div>
+    <p class="work-label">高空作業</p>
+    <div class="work-pills auto-pills-4" id="agHigh">
+      <button type="button" data-high="auto" class="active" aria-pressed="true">自動判斷</button>
+      <button type="button" data-high="none" aria-pressed="false">不用</button>
+      <button type="button" data-high="aerial" aria-pressed="false">高空車 4hr</button>
+      <button type="button" data-high="aerialScaffold" aria-pressed="false">高空車＋鷹架</button>
+    </div>
+    <div class="unit-head"><p class="work-label">多段管路（選填，填了以分段為準）</p>
+      <button type="button" class="unit-none" id="agAddSegment">＋ 新增一段</button></div>
+    <div id="agSegments"></div>
+    <div class="picker-actions">
+      <button type="button" class="btn-secondary-text" id="agCancel">取消</button>
+      <button type="button" class="btn-accent" id="agGenerate">生成明細草稿</button>
+    </div>
+    <div id="agPreview"></div>
+  </div>`, "drawer");
+  const drawList = () => {
+    const hits = filterEquipment(equipment, $("agSearch").value, area, "", "");
+    $("agCount").textContent =
+      `符合 ${fmt(hits.length)} 台（清單顯示 5 項高度，捲動可達全部）`;
+    $("agList").innerHTML = hits.length
+      ? hits.map((e) => `<button type="button" class="picker-item" data-eid="${e.id}">
+          <span>${esc(e.name.replaceAll("輥", "轆"))}</span>
+          <span class="sub">${esc(e.area)} ＞ ${esc(e.subsystem || "")}${e.plant_no ? "・" + esc(e.plant_no) : ""}</span></button>`).join("")
+      : `<p class="picker-empty">查無符合設備。</p>`;
+    $("agList").querySelectorAll("[data-eid]").forEach((el) => el.onclick = () => {
+      const e = equipment.find((x) => x.id === Number(el.dataset.eid));
+      if(!e) return;
+      entries.push({id: e.id, name: e.name.replaceAll("輥", "轆"), area: e.area,
+        system: e.subsystem || "", workType, unit});
+      genRows = null; drawChosen(); drawPreview();
+    });
+  };
+  const drawChosen = () => {
+    $("agChosen").innerHTML = entries.length
+      ? `已選 ${entries.length} 台：` + entries.map((e, i) =>
+          `<span class="equip-chip">${esc(equipmentRowName(e))}
+            <button type="button" class="equip-chip-x" data-ag-remove="${i}"
+              aria-label="移除 ${esc(equipmentRowName(e))}">✕</button></span>`).join(" ")
+      : "尚未選設備（也可以只寫描述生成，敘述提到的設備會自動辨識）。";
+    $("agChosen").querySelectorAll("[data-ag-remove]").forEach((b) => b.onclick = () => {
+      entries.splice(Number(b.dataset.agRemove), 1);
+      genRows = null; drawChosen(); drawPreview();
+    });
+  };
+  const drawSegments = () => {
+    $("agSegments").innerHTML = panelSegments.map((sg, i) => `
+      <div class="auto-segment" data-seg="${i}">
+        <div class="unit-head"><strong>第${i + 1}段</strong>
+          <button type="button" class="auto-del" data-seg-del="${i}"
+            aria-label="刪除第${i + 1}段">✕</button></div>
+        <input class="manager-input" data-seg-field="content" value="${esc(sg.content || "")}"
+          placeholder="內容（如：蒸汽管、漿料管進碎漿機）" aria-label="第${i + 1}段內容">
+        <div class="auto-segment-grid">
+          <input class="manager-input" data-seg-field="size" value="${esc(sg.size || "")}"
+            placeholder="管徑（如 8）" aria-label="第${i + 1}段管徑">
+          <input class="manager-input" data-seg-field="length" type="number" min="0" step="any"
+            value="${esc(sg.length || "")}" placeholder="長度 M" aria-label="第${i + 1}段長度">
+          <select class="manager-input" data-seg-field="valveType" aria-label="第${i + 1}段閥種類">
+            ${["", "氣動閥", "閘刀閥", "球塞閥", "牙口球塞閥", "逆止閥"].map((v) =>
+              `<option value="${v}" ${sg.valveType === v ? "selected" : ""}>${v || "無閥"}</option>`).join("")}
+          </select>
+          <input class="manager-input" data-seg-field="valves" type="number" min="0" step="any"
+            value="${esc(sg.valves || "")}" placeholder="閥數量" aria-label="第${i + 1}段閥數量">
+          <select class="manager-input" data-seg-field="complexity" aria-label="第${i + 1}段複雜度">
+            <option value="auto" ${!sg.complexity || sg.complexity === "auto" ? "selected" : ""}>複雜度自動</option>
+            ${AUTO_COMPLEXITY.map((c) => `<option value="${c.key}"
+              ${sg.complexity === c.key ? "selected" : ""}>${c.label} ${c.factor}</option>`).join("")}
+          </select>
+        </div>
+      </div>`).join("");
+    $("agSegments").querySelectorAll("[data-seg-field]").forEach((el) => {
+      el.oninput = el.onchange = () => {
+        const i = Number(el.closest("[data-seg]").dataset.seg);
+        panelSegments[i][el.dataset.segField] = el.value;
+      };
+    });
+    $("agSegments").querySelectorAll("[data-seg-del]").forEach((b) => b.onclick = () => {
+      panelSegments.splice(Number(b.dataset.segDel), 1);
+      drawSegments();
+    });
+  };
+  const regenerate = () => {
+    genRows = generateAutoRows(entries, $("agDesc").value, {
+      specMode, complexityMode, highMode, weightEnabled,
+      segments: panelSegments, workTypeDefault: workType});
+    drawPreview();
+  };
+  const drawPreview = () => {
+    const box = $("agPreview");
+    if(!genRows){ box.innerHTML = ""; return; }
+    if(!genRows.length){
+      box.innerHTML = `<p class="picker-empty">生成不到明細：請選設備，或在描述寫管徑與長度／閥（例如「10 吋 20 米，閘刀閥 2 個」）。</p>`;
+      return;
+    }
+    const meta = genRows.meta || {};
+    const metaLines = [];
+    if(meta.corrections?.length)
+      metaLines.push(`逐字稿校正：${meta.corrections.map((c) =>
+        `${c.from}→${c.to}`).join("、")}`);
+    if(meta.detected?.length)
+      metaLines.push(`敘述辨識設備：${meta.detected.map((d) =>
+        `${d.unit ? d.unit + " " : ""}${d.entry.name}（${d.workType}）`).join("、")}`);
+    if(meta.endpoints?.length)
+      metaLines.push(`接管端點（不帶設備工資）：${meta.endpoints.join("、")}`);
+    if(meta.alreadySelected?.length)
+      metaLines.push(`已選設備不重複帶入：${meta.alreadySelected.join("、")}`);
+    for(const sg of meta.segments || [])
+      metaLines.push(`${sg.label}：${sg.size}" ${sg.length}M，規格 ${sg.spec}S+${sg.spec}K（${sg.specReason}），複雜度${sg.complexity.label} ${sg.complexity.factor}${sg.branchNote ? "；" + sg.branchNote : ""}`);
+    if(meta.high)
+      metaLines.push(`高空：${meta.high.mode === "none" ? "不用"
+        : meta.high.mode === "aerial" ? "高空車 4hr" : "高空車 4hr＋鷹架 10m2"}（${meta.high.reason}）`);
+    const section = (kind, title) => {
+      const items = genRows.map((r, i) => ({r, i})).filter((x) => x.r.kind === kind);
+      if(!items.length) return "";
+      return `<p class="work-label">${title}</p><div class="auto-rows">` + items.map(({r, i}) => `
+        <div class="auto-row">
+          <label class="auto-check"><input type="checkbox" data-ag-check="${i}" ${r.checked ? "checked" : ""}>
+            <span class="auto-name">${esc(r.name)}${r.remark
+              ? `<span class="auto-remark">（${esc(r.remark)}）</span>` : ""}</span></label>
+          <span class="auto-meta">${esc(r.unit)}・${r.price === 0 && r.remark === "廠內提供"
+            ? "廠內提供不計價" : "單價 " + fmt(r.price)}${r.category === "設備拆裝" ? "（自填）" : ""}</span>
+          <span class="auto-badge">${r.group ? esc(r.group) + "・" : ""}${esc(r.source)}・信心${esc(r.confidence)}${r.explicit ? "・明寫" : ""}</span>
+          <input class="manager-input auto-qty" type="number" min="0" step="any"
+            data-ag-qty="${i}" value="${esc(r.qty)}" aria-label="${esc(r.name)}數量">
+          <button type="button" class="auto-del" data-ag-del="${i}" aria-label="刪除 ${esc(r.name)}">✕</button>
+        </div>`).join("") + `</div>`;
+    };
+    const total = genRows.filter((r) => r.checked)
+      .reduce((s, r) => s + Math.round(parseNonNeg(r.qty) * r.price), 0);
+    const w = meta.weight || {};
+    const weightHtml = w.rate > 0 ? `
+      <label class="auto-weight"><input type="checkbox" id="agWeight"
+        ${weightEnabled ? "checked" : ""}>
+        高空試算：推算工資數量已分散調整（試算差額約 ${fmt(w.after - w.before)} 元，
+        明寫數量不增、單價不改、零星工程維持 10% 上限不併入；取消勾選即還原）</label>` : "";
+    box.innerHTML = (metaLines.length
+        ? `<div class="auto-meta-box">${metaLines.map((l) =>
+            `<p>${esc(l)}</p>`).join("")}</div>` : "") +
+      section("material", "材料（設備→閥→管→管件→其他）") +
+      section("labor", "工資（設備→直管→加工→零件裝配→工具機）") +
+      weightHtml +
+      `<p class="picker-chosen">勾選合計（不含零星與費率）：${fmt(total)} 元</p>
+       <div class="picker-actions">
+         <button type="button" class="btn-accent" id="agConfirm">確認附加到估價單</button>
+       </div>`;
+    box.querySelectorAll("[data-ag-check]").forEach((c) => c.onchange = () => {
+      genRows[Number(c.dataset.agCheck)].checked = c.checked; drawPreview();
+    });
+    box.querySelectorAll("[data-ag-qty]").forEach((inp) => inp.onchange = () => {
+      genRows[Number(inp.dataset.agQty)].qty = parseNonNeg(inp.value); drawPreview();
+    });
+    box.querySelectorAll("[data-ag-del]").forEach((b) => b.onclick = () => {
+      genRows.splice(Number(b.dataset.agDel), 1); drawPreview();
+    });
+    const weightBox = $("agWeight");
+    if(weightBox) weightBox.onchange = () => {
+      weightEnabled = weightBox.checked;
+      regenerate();
+    };
+    $("agConfirm").onclick = () => {
+      const chosen = genRows.filter((r) => r.checked && parseNonNeg(r.qty) > 0);
+      if(!chosen.length) return;
+      const {mat, lab, removedFees} = appendAutoRows(chosen,
+        genRows.meta?.entries || entries);
+      closeModal();
+      renderEstimate();
+      queueSave();
+      setSaveStatus(`自動生成已附加材料 ${mat} 列、工資 ${lab} 列到估價單${removedFees ? `，預帶設備費用空白列已移除 ${removedFees} 列` : ""}，表頭與工程名稱未更動；設備列單價請在估價單上自填，數量請再確認。`);
+    };
+  };
+  $("agHelpToggle").onclick = () => {
+    const help = $("agHelp");
+    const open = help.classList.toggle("hidden") === false;
+    $("agHelpToggle").setAttribute("aria-expanded", open);
+    $("agHelpToggle").textContent = open
+      ? "說明（點此收合）"
+      : "說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開";
+  };
+  $("agSearch").oninput = drawList;
+  $("agAreas").querySelectorAll("[data-ag-area]").forEach((b) => b.onclick = () => {
+    area = b.dataset.agArea;
+    $("agAreas").querySelectorAll("[data-ag-area]").forEach((x) => {
+      x.classList.toggle("active", x === b);
+      x.setAttribute("aria-pressed", x === b);
+    });
+    drawList();
+  });
+  $("agWork").querySelectorAll("[data-work]").forEach((b) => b.onclick = () => {
+    workType = b.dataset.work;
+    $("agWork").querySelectorAll("[data-work]").forEach((x) => {
+      x.classList.toggle("active", x === b);
+      x.setAttribute("aria-pressed", x === b);
+    });
+  });
+  $("agUnit").querySelectorAll("[data-unit]").forEach((b) => b.onclick = () => {
+    unit = validUnit(b.dataset.unit);
+    $("agUnit").querySelectorAll("[data-unit]").forEach((x) => {
+      const on = (x.dataset.unit || "") === unit;
+      x.classList.toggle("active", on);
+      x.setAttribute("aria-pressed", on);
+    });
+  });
+  const pillGroup = (id, attr, set) => {
+    $(id).querySelectorAll(`[data-${attr}]`).forEach((b) => b.onclick = () => {
+      set(b.dataset[attr]);
+      $(id).querySelectorAll(`[data-${attr}]`).forEach((x) => {
+        x.classList.toggle("active", x === b);
+        x.setAttribute("aria-pressed", x === b);
+      });
+    });
+  };
+  pillGroup("agSpec", "spec", (v) => { specMode = v; });
+  pillGroup("agComplexity", "complexity", (v) => { complexityMode = v; });
+  pillGroup("agHigh", "high", (v) => { highMode = v; });
+  $("agAddSegment").onclick = () => {
+    panelSegments.push({content: "", size: "", length: "",
+      valveType: "", valves: "", complexity: "auto"});
+    drawSegments();
+  };
+  const desc = $("agDesc");
+  const growDesc = () => {
+    desc.style.height = "auto";
+    desc.style.height = Math.max(56, desc.scrollHeight) + "px";
+  };
+  desc.oninput = growDesc;
+  growDesc();
+  $("agGenerate").onclick = () => {
+    regenerate();
+    $("agPreview").scrollIntoView({block: "nearest"});
+  };
+  $("agClose").onclick = closeModal;
+  $("agCancel").onclick = closeModal;
+  drawList(); drawChosen(); drawSegments();
 }
 
 /* ---------- 預帶文字（admin，資料來源差異） ---------- */
@@ -1802,7 +2957,8 @@ function renderCatalog(){
   const q = catalogState.kw.trim().toLowerCase();
   const hits = items.filter((x) =>
     (!catalogState.category || x.category === catalogState.category) &&
-    (!q || x.name.toLowerCase().includes(q) || x.category.toLowerCase().includes(q)));
+    (!q || x.name.toLowerCase().includes(q) || x.category.toLowerCase().includes(q) ||
+     String(x.note || "").toLowerCase().includes(q)));
   const shown = catalogState.showAll ? hits : hits.slice(0, 100);
   const narrow = matchMedia("(max-width: 767px)").matches;
   const form = catalogState.form;
@@ -1820,7 +2976,7 @@ function renderCatalog(){
           style="flex:1">還原原始估價資料</button>` : ""}
     </div>
     ${kind === "labor" ? `<p class="desc strong">工資單價依公司規定（新屋廠設計組不銹鋼配管基準工資 2019/08/05），可修改，但不輕易更新。</p>` : ""}
-    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價可在估價單設備工資列直接自填，資料庫價格僅作預設帶入。</p>
+    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。標示「推算待確認」者為推算單價（共 122 筆），確認後可在編輯中取消標示；槽鐵／角鐵備註欄含單位重量，估價單備註仍只顯示約幾 M。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價可在估價單設備工資列直接自填，資料庫價格僅作預設帶入。</p>
     <div class="manager-tools">
       <input class="manager-input" id="catalogSearch" type="search"
         placeholder="搜尋名稱或分類關鍵字…" aria-label="搜尋單價項目關鍵字"
@@ -1831,7 +2987,7 @@ function renderCatalog(){
       </select>
     </div>
     ${form ? catalogFormHtml(form, kindLabel, cats) : ""}
-    <p class="desc" role="status">符合 ${fmt(hits.length)} 筆${hits.length > shown.length ? `，顯示前 ${shown.length} 筆` : ""}</p>
+    <p class="desc" role="status">符合 ${fmt(hits.length)} 筆（其中推算待確認 ${fmt(hits.filter((x) => x.estimated).length)} 筆）${hits.length > shown.length ? `，顯示前 ${shown.length} 筆` : ""}</p>
     ${hits.length === 0
       ? `<div class="empty-state">查無符合項目。</div>`
       : narrow
@@ -1860,13 +3016,14 @@ function renderCatalog(){
     catalogState.form = {id: null,
       category: catalogState.category || cats[0] || "", name: "",
       unit: kind === "material" ? "PC" : "式", base_price: "",
-      markup: kind === "material" ? "1.1" : "1", price: "", is_manual: false};
+      markup: kind === "material" ? "1.1" : "1", price: "", is_manual: false,
+      estimated: false, note: ""};
     catalogState.formError = ""; catalogState.dupAck = false;
     renderCatalog();
   };
   const restoreBtn = $("restoreSeedBtn");
   if(restoreBtn) restoreBtn.onclick = () => askConfirm("還原原始估價資料",
-    "確定要還原嗎？單價資料庫將回到原始材料 596 筆（含 2026-12-14 更新的 133 項材料平均單價與異常核准價：雙頭立布 25 元、槽鐵 39 元/KG、彎頭 385 元）與工資 295 筆（依公司規定基準工資 2019/08/05，含設備費用 4 筆與設備拆裝 5 筆待定價），您新增或修改的項目會被清除；目前估價草稿與設備資料庫不會被清空。",
+    "確定要還原嗎？單價資料庫將回到原始材料 762 筆（含槽鐵／角鐵、氣動閥、異徑三通、碳鋼 sch.40、不鏽鋼軟管等擴充項目，其中推算待確認 122 筆）與工資 295 筆（依公司規定基準工資 2019/08/05，含設備費用 4 筆與設備拆裝 5 筆待定價），您新增或修改的項目會被清除；目前估價草稿與設備資料庫不會被清空。",
     "確定還原", async () => {
       setSaveStatus("保存中…");
       const {error} = await sb.rpc("restore_seed_prices");
@@ -1884,8 +3041,9 @@ function renderCatalog(){
 }
 function catalogCardHtml(x){
   return `<article class="item-card">
-    <p class="card-name">${esc(x.name)}${x.is_manual ? `<span class="badge-manual">手填</span>` : ""}</p>
+    <p class="card-name">${esc(x.name)}${x.is_manual ? `<span class="badge-manual">手填</span>` : ""}${x.estimated ? `<span class="badge-estimated">推算待確認</span>` : ""}</p>
     <p class="card-sub">${esc(x.category)}・單位 ${esc(x.unit)}</p>
+    ${x.note ? `<p class="card-note">${esc(x.note)}</p>` : ""}
     <dl class="card-amounts">
       <div><dt>基礎單價</dt><dd>${fmt(x.base_price)}</dd></div>
       <div><dt>加權倍數</dt><dd>${esc(x.markup)}</dd></div>
@@ -1905,7 +3063,7 @@ function catalogTableHtml(shown){
       <th class="right">計價單價</th>${isAdmin() ? "<th>操作</th>" : ""}</tr></thead>
     <tbody>${shown.map((x) => `<tr>
       <td>${esc(x.category)}</td>
-      <td>${esc(x.name)}${x.is_manual ? `<span class="badge-manual">手填</span>` : ""}</td>
+      <td>${esc(x.name)}${x.is_manual ? `<span class="badge-manual">手填</span>` : ""}${x.estimated ? `<span class="badge-estimated">推算待確認</span>` : ""}${x.note ? `<div class="card-note">${esc(x.note)}</div>` : ""}</td>
       <td>${esc(x.unit)}</td>
       <td class="right num">${fmt(x.base_price)}</td>
       <td class="right num">${esc(x.markup)}</td>
@@ -1921,7 +3079,8 @@ function bindCatalogActions(kind, kindLabel){
     catalogState.form = {id: copy ? null : x.id, category: x.category,
       name: copy ? `${x.name}（複製）` : x.name, unit: x.unit,
       base_price: String(x.base_price), markup: String(x.markup),
-      price: String(x.price), is_manual: !!x.is_manual};
+      price: String(x.price), is_manual: !!x.is_manual,
+      estimated: !!x.estimated, note: x.note || ""};
     catalogState.formError = ""; catalogState.dupAck = false;
     renderCatalog();
     window.scrollTo(0, 0);
@@ -1963,6 +3122,12 @@ function catalogFormHtml(form, kindLabel, cats){
         type="number" min="0" step="any" value="${esc(form.base_price)}"></label>
       <label>加權倍數<input class="manager-input" id="ec_markup" aria-label="加權倍數"
         type="number" min="0" step="any" value="${esc(form.markup)}"></label>
+      <label class="span2">備註（note，如槽鐵單位重量；不帶入估價單備註）
+        <input class="manager-input" id="ec_note" aria-label="備註"
+        value="${esc(form.note || "")}"></label>
+      <label>推算待確認
+        <input type="checkbox" id="ec_estimated" aria-label="推算待確認"
+        ${form.estimated ? "checked" : ""} style="width:20px;height:20px"></label>
       <label>計價單價（元）${form.is_manual ? "・手填" : "・自動計算"}
         <input class="manager-input" id="ec_price" aria-label="計價單價"
         type="number" min="0" step="any" value="${esc(form.price)}"></label>
@@ -1983,6 +3148,9 @@ function bindCatalogForm(kind, kindLabel){
     form.base_price = $("ec_base").value;
     form.markup = $("ec_markup").value;
     form.price = $("ec_price").value;
+    form.note = $("ec_note") ? $("ec_note").value : (form.note || "");
+    form.estimated = $("ec_estimated") ? $("ec_estimated").checked
+      : !!form.estimated;
   };
   const recalc = () => {
     sync();
@@ -2049,6 +3217,7 @@ function bindCatalogForm(kind, kindLabel){
     }
     const rec = {kind, category, name, unit, base_price: basePrice, markup,
       price: Math.round(price), is_manual: !!form.is_manual,
+      estimated: !!form.estimated, note: String(form.note || "").trim(),
       updated_at: new Date().toISOString()};
     const q = form.id
       ? sb.from("price_items").update(rec).eq("id", form.id).select().single()
