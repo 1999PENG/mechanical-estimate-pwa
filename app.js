@@ -2227,9 +2227,12 @@ function parseAutoSegments(parsedText, p, opts){
    花紋鋼板資料庫有才帶、沒有改帶格柵網）、製作安裝、銲接與吊車
    輔助；明寫面積／公斤照寫不放大，信心中。鷹架作業平台／平台車
    不算鐵件。係數與 Muse 版一致：平台槽鐵 20KG/M2、角鐵 8KG/M2；
-   走道 16／7KG/M2（沒寫寬 0.8M）；欄杆角鐵 7KG/M（平台以周長減
-   開口 1M）；樓梯每座槽鐵 55KG、角鐵 25KG、踏面格柵網 1.5M2；
-   支撐架每組 60／30KG（與平台併述 30／15KG）。 */
+   走道 16／7KG/M2（沒寫寬 0.8M）；欄杆一律 1 1/2"*10S 不鏽鋼管
+   (SUS304)，上中下三道橫管＋立柱（高 1.1M、間距約 1M）依長度
+   推算，不用角鐵；延伸平台外露三邊各加一道斜撐角鐵；爬梯以
+   角鐵兩側立柱＋踏棍推算、不用格柵踏面；樓梯每座槽鐵 55KG、
+   角鐵 25KG、踏面格柵網 1.5M2；支撐架每組 60／30KG
+   （與平台併述 30／15KG）。 */
 function parseAutoIronwork(text){
   const t = String(text || "").replaceAll("鷹架作業平台", "")
     .replaceAll("平台車", "");
@@ -2238,14 +2241,18 @@ function parseAutoIronwork(text){
   const hasStairs = /樓梯/.test(t);
   const hasRailing = /欄杆|欄干|扶手/.test(t);
   const hasSupportFrame = /支撐架|支架平台/.test(t);
+  const hasLadder = /爬梯|直梯/.test(t);
+  const hasExtension = /向外延伸|外伸|延伸平台|延伸/.test(t);
   if(!hasPlatform && !hasWalkway && !hasStairs && !hasRailing &&
-     !hasSupportFrame) return null;
+     !hasSupportFrame && !hasLadder) return null;
   const labels = [];
   if(hasPlatform) labels.push("工作平台");
   if(hasWalkway) labels.push("走道");
   if(hasStairs) labels.push("樓梯");
   if(hasRailing) labels.push("欄杆");
   if(hasSupportFrame) labels.push("支撐架");
+  if(hasExtension && hasPlatform) labels.push("延伸平台");
+  if(hasLadder) labels.push("爬梯");
   const stainless = /不鏽鋼|不銹鋼|SUS304/.test(t);
   const dimM = t.match(/(\d+(?:\.\d+)?)\s*(?:M|米|公尺)?\s*[*xX×]\s*(\d+(?:\.\d+)?)\s*(?:M|米|公尺)/i);
   const areaM = t.match(/(\d+(?:\.\d+)?)\s*(?:平方|M2|㎡)/i);
@@ -2287,12 +2294,20 @@ function parseAutoIronwork(text){
   if(hasRailing){
     const explicit = countNear(["欄杆", "欄干", "扶手"], "M|米|公尺", 0);
     if(explicit > 0) railingLen = explicit;
+    else if(dimM && hasExtension)
+      /* 延伸平台貼既有平台一邊，外露三邊：正面長邊＋兩側短邊 */
+      railingLen = Math.max(Number(dimM[1]), Number(dimM[2])) +
+        2 * Math.min(Number(dimM[1]), Number(dimM[2]));
     else if(dimM) railingLen = Math.max(0, 2 * (Number(dimM[1]) + Number(dimM[2])) - 1);
     else if(platformArea > 0)
       railingLen = Math.max(0, Math.round((4 * Math.sqrt(platformArea) - 1) * 10) / 10);
     else railingLen = 10;
-    areaBasis += `${areaBasis ? "；" : ""}欄杆約 ${railingLen}M`;
+    areaBasis += `${areaBasis ? "；" : ""}欄杆${hasExtension && dimM ? "外露三邊" : ""}約 ${railingLen}M，不鏽鋼管三道＋立柱`;
   }
+  const ladders = hasLadder ? countNear(["爬梯", "直梯"], "座|組|支", 1) : 0;
+  if(ladders) areaBasis += `${areaBasis ? "；" : ""}爬梯 ${ladders} 座（角鐵踏棍）`;
+  if(hasExtension && hasPlatform)
+    areaBasis += `${areaBasis ? "；" : ""}延伸平台外露三邊斜撐`;
   if(stairs) areaBasis += `${areaBasis ? "；" : ""}樓梯 ${stairs} 座`;
   if(supportFrames) areaBasis += `${areaBasis ? "；" : ""}支撐架 ${supportFrames} 組`;
   const explicitKg = (key) => {
@@ -2302,13 +2317,21 @@ function parseAutoIronwork(text){
   const channelKg = explicitKg("槽鐵") || Math.round(
     platformArea * 20 + walkwayArea * 16 + stairs * 55 +
     supportFrames * (hasPlatform ? 30 : 60));
+  /* 欄杆改不鏽鋼管，不再計入角鐵公斤；延伸斜撐三邊各一道
+     （約 1.5M/道）、爬梯角鐵立柱＋踏棍（約 40KG/座）計入角鐵 */
+  const braceKg = hasExtension && hasPlatform ? Math.round(3 * 1.5 * 3.77) : 0;
+  const ladderKg = ladders * 40;
   const angleKg = explicitKg("角鐵") || Math.round(
-    platformArea * 8 + walkwayArea * 7 + railingLen * 7 + stairs * 25 +
+    platformArea * 8 + walkwayArea * 7 + stairs * 25 + braceKg + ladderKg +
     supportFrames * (hasPlatform ? 15 : 30));
+  const railingPosts = railingLen > 0 ? Math.ceil(railingLen / 1) + 1 : 0;
+  const railingPipeM = railingLen > 0
+    ? Math.round((railingLen * 3 + railingPosts * 1.1) * 10) / 10 : 0;
   const gratingArea = Math.round(
     (platformArea + walkwayArea + stairs * 1.5) * 10) / 10;
   const specM = t.match(/(25\*3t|30\*3t|38\*5t|50\*5t)/i);
-  return {labels, stainless, platformArea, walkwayArea, stairs,
+  return {labels, stainless, platformArea, walkwayArea, stairs, ladders,
+    hasExtension, braceKg, ladderKg, railingPosts, railingPipeM,
     supportFrames, railingLen, channelKg, angleKg, gratingArea,
     gratingSpec: specM ? specM[1].toLowerCase() : "30*3t",
     checkerPlate: /花紋鋼板/.test(t),
@@ -2335,6 +2358,12 @@ function autoIronworkRows(iron){
         /角鐵50\*50/);
   mat(angleItem, iron.angleKg,
     `約${Math.round(iron.angleKg / 3.77 * 10) / 10}M`);
+  if(iron.railingPipeM > 0){
+    const railItem = findAutoItem("material",
+      ['1 1/2"*10S 不鏽鋼管(SUS304)'], /1 1\/2.*10S.*不鏽鋼管/);
+    mat(railItem, iron.railingPipeM,
+      `欄杆三道＋立柱${iron.railingPosts}支`);
+  }
   if(iron.gratingArea > 0){
     const checker = iron.checkerPlate
       ? (catalog.material || []).find((x) => x.name.includes("花紋鋼板"))
@@ -2359,7 +2388,8 @@ function autoIronworkRows(iron){
     "工作平台製作安裝（每約 2M2 一組）"));
   const weldQty = Math.max(4, Math.round(
     (iron.platformArea + iron.walkwayArea) * 2 + iron.stairs * 4 +
-    iron.supportFrames * 4));
+    (iron.ladders || 0) * 6 + (iron.railingLen || 0) * 2 +
+    (iron.hasExtension ? 6 : 0) + iron.supportFrames * 4));
   const weldItem = findAutoItem("labor", ['2"銲口(氬銲)']);
   if(weldItem) push(autoRow("labor", weldItem, weldQty, "數量推算", "中",
     "含酸洗,不得以噴塗及拋光處理"));
@@ -2565,7 +2595,7 @@ function openAutoGenerate(){
       aria-expanded="false">說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開</button>
     <div class="auto-help hidden" id="agHelp">
       <p>選設備（可多台）＋工作類型＋一句話描述，生成明細草稿預覽；逐列勾選、改數量後確認附加到目前估價單，不覆寫表頭與工程名稱。設備列單價加入後在估價單上自填。</p>
-      <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架；鐵件類（工作平台／走道／樓梯／欄杆／支撐架／平台，例：工作平台3M*2M含欄杆樓梯）依面積或長寬推算槽鐵／角鐵公斤（預設SS400、寫不鏽鋼才SUS304）、格柵網面積（預設鍍鋅30*3t、不鏽鋼SUS304，花紋鋼板資料庫有才帶）、製作安裝、銲接與吊車輔助，明寫面積／長寬數量照寫不放大，預覽標推算理由、信心中。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
+      <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架；鐵件類（工作平台／走道／樓梯／爬梯／欄杆／支撐架／平台，例：一樓半平台向外延伸1M*2M含欄杆，一樓外面往上爬梯）依面積或長寬推算槽鐵／角鐵公斤（預設SS400、寫不鏽鋼才SUS304；欄杆一律1 1/2吋10S不鏽鋼管三道＋立柱，延伸平台外露三邊斜撐，爬梯角鐵踏棍）、格柵網面積（預設鍍鋅30*3t、不鏽鋼SUS304，花紋鋼板資料庫有才帶）、製作安裝、銲接與吊車輔助，明寫面積／長寬數量照寫不放大，預覽標推算理由、信心中。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
     </div>
     <div style="margin-top:12px"><input class="manager-input" id="agSearch"
       placeholder="搜尋設備名稱、別名或廠內編號，點選加入（可多台）…" aria-label="搜尋設備"></div>
