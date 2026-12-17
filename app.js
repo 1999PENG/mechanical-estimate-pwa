@@ -2220,6 +2220,152 @@ function parseAutoSegments(parsedText, p, opts){
   }
   return [seg];
 }
+
+/* 鐵件類工作平台：工作平台／走道／樓梯／欄杆／支撐架／平台依面積或
+   長寬推算槽鐵／角鐵公斤（預設 SS400、寫不鏽鋼才 SUS304）、格柵網
+   面積（預設鍍鋅 30*3t、不鏽鋼 30*3t(SUS304)，明寫規格優先；
+   花紋鋼板資料庫有才帶、沒有改帶格柵網）、製作安裝、銲接與吊車
+   輔助；明寫面積／公斤照寫不放大，信心中。鷹架作業平台／平台車
+   不算鐵件。係數與 Muse 版一致：平台槽鐵 20KG/M2、角鐵 8KG/M2；
+   走道 16／7KG/M2（沒寫寬 0.8M）；欄杆角鐵 7KG/M（平台以周長減
+   開口 1M）；樓梯每座槽鐵 55KG、角鐵 25KG、踏面格柵網 1.5M2；
+   支撐架每組 60／30KG（與平台併述 30／15KG）。 */
+function parseAutoIronwork(text){
+  const t = String(text || "").replaceAll("鷹架作業平台", "")
+    .replaceAll("平台車", "");
+  const hasPlatform = /工作平台|平台/.test(t);
+  const hasWalkway = /走道/.test(t);
+  const hasStairs = /樓梯/.test(t);
+  const hasRailing = /欄杆|欄干|扶手/.test(t);
+  const hasSupportFrame = /支撐架|支架平台/.test(t);
+  if(!hasPlatform && !hasWalkway && !hasStairs && !hasRailing &&
+     !hasSupportFrame) return null;
+  const labels = [];
+  if(hasPlatform) labels.push("工作平台");
+  if(hasWalkway) labels.push("走道");
+  if(hasStairs) labels.push("樓梯");
+  if(hasRailing) labels.push("欄杆");
+  if(hasSupportFrame) labels.push("支撐架");
+  const stainless = /不鏽鋼|不銹鋼|SUS304/.test(t);
+  const dimM = t.match(/(\d+(?:\.\d+)?)\s*(?:M|米|公尺)?\s*[*xX×]\s*(\d+(?:\.\d+)?)\s*(?:M|米|公尺)/i);
+  const areaM = t.match(/(\d+(?:\.\d+)?)\s*(?:平方|M2|㎡)/i);
+  let platformArea = 0, areaBasis = "";
+  if(hasPlatform){
+    if(dimM){
+      platformArea = Number(dimM[1]) * Number(dimM[2]);
+      areaBasis = `平台 ${dimM[1]}M*${dimM[2]}M＝${platformArea}M2（明寫長寬照寫不放大）`;
+    } else if(areaM){
+      platformArea = Number(areaM[1]);
+      areaBasis = `平台 ${platformArea}M2（明寫面積照寫不放大）`;
+    } else {
+      platformArea = 6;
+      areaBasis = "未寫尺寸，平台以 3M*2M＝6M2 推算，請確認";
+    }
+  }
+  let walkwayArea = 0;
+  if(hasWalkway){
+    const lenM = t.match(/走道[^，。；;]*?(\d+(?:\.\d+)?)\s*(?:M|米|公尺)/i);
+    const widthM = t.match(/寬\s*(\d+(?:\.\d+)?)\s*(?:M|米|公尺)/i);
+    const len = lenM ? Number(lenM[1]) : 6;
+    const width = widthM ? Number(widthM[1]) : 0.8;
+    walkwayArea = Math.round(len * width * 10) / 10;
+    areaBasis += `${areaBasis ? "；" : ""}走道 ${len}M*${width}M＝${walkwayArea}M2${lenM ? "" : "（長度推算，請確認）"}`;
+  }
+  const countNear = (keys, units, fallback) => {
+    for(const k of keys){
+      const after = t.match(new RegExp(k + "\\s*(\\d+(?:\\.\\d+)?)\\s*(?:" + units + ")"));
+      if(after) return Number(after[1]);
+      const before = t.match(new RegExp("(\\d+(?:\\.\\d+)?)\\s*(?:" + units + ")\\s*" + k));
+      if(before) return Number(before[1]);
+    }
+    return fallback;
+  };
+  const stairs = hasStairs ? countNear(["樓梯"], "座|組|支", 1) : 0;
+  const supportFrames = hasSupportFrame
+    ? countNear(["支撐架"], "組|座|支", 1) : 0;
+  let railingLen = 0;
+  if(hasRailing){
+    const explicit = countNear(["欄杆", "欄干", "扶手"], "M|米|公尺", 0);
+    if(explicit > 0) railingLen = explicit;
+    else if(dimM) railingLen = Math.max(0, 2 * (Number(dimM[1]) + Number(dimM[2])) - 1);
+    else if(platformArea > 0)
+      railingLen = Math.max(0, Math.round((4 * Math.sqrt(platformArea) - 1) * 10) / 10);
+    else railingLen = 10;
+    areaBasis += `${areaBasis ? "；" : ""}欄杆約 ${railingLen}M`;
+  }
+  if(stairs) areaBasis += `${areaBasis ? "；" : ""}樓梯 ${stairs} 座`;
+  if(supportFrames) areaBasis += `${areaBasis ? "；" : ""}支撐架 ${supportFrames} 組`;
+  const explicitKg = (key) => {
+    const m = t.match(new RegExp(key + "\\s*(\\d+(?:\\.\\d+)?)\\s*(?:KG|公斤)", "i"));
+    return m ? Number(m[1]) : 0;
+  };
+  const channelKg = explicitKg("槽鐵") || Math.round(
+    platformArea * 20 + walkwayArea * 16 + stairs * 55 +
+    supportFrames * (hasPlatform ? 30 : 60));
+  const angleKg = explicitKg("角鐵") || Math.round(
+    platformArea * 8 + walkwayArea * 7 + railingLen * 7 + stairs * 25 +
+    supportFrames * (hasPlatform ? 15 : 30));
+  const gratingArea = Math.round(
+    (platformArea + walkwayArea + stairs * 1.5) * 10) / 10;
+  const specM = t.match(/(25\*3t|30\*3t|38\*5t|50\*5t)/i);
+  return {labels, stainless, platformArea, walkwayArea, stairs,
+    supportFrames, railingLen, channelKg, angleKg, gratingArea,
+    gratingSpec: specM ? specM[1].toLowerCase() : "30*3t",
+    checkerPlate: /花紋鋼板/.test(t),
+    noCrane: /不要吊車|不用吊車|免吊車/.test(t),
+    areaBasis: areaBasis || labels.join("、")};
+}
+function autoIronworkRows(iron){
+  const rows = [];
+  const push = (r) => { if(r) rows.push({...r, group: "鐵件"}); };
+  const mat = (item, qty, remark) => {
+    if(item && qty > 0) push(autoRow("material", item, qty,
+      "數量推算", "中", remark));
+  };
+  const channelItem = iron.stainless
+    ? findAutoItem("material", ["不鏽鋼槽鐵100*50*5t(SUS304)"],
+        /不鏽鋼槽鐵100/)
+    : findAutoItem("material", ["槽鐵100*50*5t(SS400)"], /槽鐵100\*50/);
+  mat(channelItem, iron.channelKg,
+    `約${Math.round(iron.channelKg / 9.36 * 10) / 10}M`);
+  const angleItem = iron.stainless
+    ? findAutoItem("material", ["不鏽鋼等邊角鐵50*50*5t(SUS304)"],
+        /不鏽鋼.*角鐵50/)
+    : findAutoItem("material", ["等邊角鐵50*50*5t(SS400)"],
+        /角鐵50\*50/);
+  mat(angleItem, iron.angleKg,
+    `約${Math.round(iron.angleKg / 3.77 * 10) / 10}M`);
+  if(iron.gratingArea > 0){
+    const checker = iron.checkerPlate
+      ? (catalog.material || []).find((x) => x.name.includes("花紋鋼板"))
+      : null;
+    if(checker){
+      mat(checker, iron.gratingArea, `約${iron.gratingArea}M2`);
+    } else {
+      const gratingName = iron.stainless
+        ? `不鏽鋼格柵網${iron.gratingSpec}(SUS304)`
+        : `鍍鋅格柵網${iron.gratingSpec}`;
+      const gratingItem = findAutoItem("material", [gratingName],
+        iron.stainless ? /不鏽鋼格柵網/ : /鍍鋅格柵網/);
+      mat(gratingItem, iron.gratingArea, `約${iron.gratingArea}M2`);
+    }
+  }
+  const fabQty = Math.max(1,
+    Math.ceil(Math.max(iron.gratingArea, iron.platformArea +
+      iron.walkwayArea, 1) / 2));
+  const fabItem = findAutoItem("labor", ['4"SUPPORT製作安裝'],
+    /SUPPORT製作安裝/);
+  if(fabItem) push(autoRow("labor", fabItem, fabQty, "數量推算", "中",
+    "工作平台製作安裝（每約 2M2 一組）"));
+  const weldQty = Math.max(4, Math.round(
+    (iron.platformArea + iron.walkwayArea) * 2 + iron.stairs * 4 +
+    iron.supportFrames * 4));
+  const weldItem = findAutoItem("labor", ['2"銲口(氬銲)']);
+  if(weldItem) push(autoRow("labor", weldItem, weldQty, "數量推算", "中",
+    "含酸洗,不得以噴塗及拋光處理"));
+  return rows;
+}
+
 function generateAutoRows(entries, description, opts){
   opts = opts || {};
   const norm = normalizeAutoText(description);
@@ -2310,6 +2456,12 @@ function generateAutoRows(entries, description, opts){
     segRows.push(...onlyValve);
   }
   rows.push(...mergeAutoRows(segRows));
+  /* 鐵件類工作平台：槽鐵／角鐵／格柵網／製作安裝／銲接／吊車輔助 */
+  const ironwork = parseAutoIronwork(parsedText);
+  if(ironwork){
+    rows.push(...autoIronworkRows(ironwork));
+    if(!ironwork.noCrane) fee("吊車費用", 4, "中");
+  }
   /* 高空三段與輔助關鍵字 */
   const high = judgeAutoHigh(parsedText, p, opts.highMode);
   if(high.mode === "aerial" || high.mode === "aerialScaffold"){
@@ -2364,6 +2516,7 @@ function generateAutoRows(entries, description, opts){
     weight: {rate: weight.rate, before: weight.before, after: weight.after,
       enabled: opts.weightEnabled !== false},
     parsed: p,
+    ironwork,
   };
   return result;
 }
@@ -2412,7 +2565,7 @@ function openAutoGenerate(){
       aria-expanded="false">說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開</button>
     <div class="auto-help hidden" id="agHelp">
       <p>選設備（可多台）＋工作類型＋一句話描述，生成明細草稿預覽；逐列勾選、改數量後確認附加到目前估價單，不覆寫表頭與工程名稱。設備列單價加入後在估價單上自填。</p>
-      <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
+      <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架；鐵件類（工作平台／走道／樓梯／欄杆／支撐架／平台，例：工作平台3M*2M含欄杆樓梯）依面積或長寬推算槽鐵／角鐵公斤（預設SS400、寫不鏽鋼才SUS304）、格柵網面積（預設鍍鋅30*3t、不鏽鋼SUS304，花紋鋼板資料庫有才帶）、製作安裝、銲接與吊車輔助，明寫面積／長寬數量照寫不放大，預覽標推算理由、信心中。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
     </div>
     <div style="margin-top:12px"><input class="manager-input" id="agSearch"
       placeholder="搜尋設備名稱、別名或廠內編號，點選加入（可多台）…" aria-label="搜尋設備"></div>
@@ -2546,7 +2699,7 @@ function openAutoGenerate(){
     const box = $("agPreview");
     if(!genRows){ box.innerHTML = ""; return; }
     if(!genRows.length){
-      box.innerHTML = `<p class="picker-empty">生成不到明細：請選設備，或在描述寫管徑與長度／閥（例如「10 吋 20 米，閘刀閥 2 個」）。</p>`;
+      box.innerHTML = `<p class="picker-empty">生成不到明細：請選設備，或在描述寫管徑與長度／閥（例如「10 吋 20 米，閘刀閥 2 個」）或鐵件（例如「工作平台3M*2M含欄杆樓梯」）。</p>`;
       return;
     }
     const meta = genRows.meta || {};
@@ -2563,6 +2716,8 @@ function openAutoGenerate(){
       metaLines.push(`已選設備不重複帶入：${meta.alreadySelected.join("、")}`);
     for(const sg of meta.segments || [])
       metaLines.push(`${sg.label}：${sg.size}" ${sg.length}M，規格 ${sg.spec}S+${sg.spec}K（${sg.specReason}），複雜度${sg.complexity.label} ${sg.complexity.factor}${sg.branchNote ? "；" + sg.branchNote : ""}`);
+    if(meta.ironwork)
+      metaLines.push(`鐵件判斷：${meta.ironwork.labels.join("、")}，${meta.ironwork.areaBasis}；槽鐵／角鐵公斤、格柵網面積、製作安裝、銲接與吊車輔助依推算帶入，信心中（${meta.ironwork.stainless ? "不鏽鋼 SUS304" : "預設 SS400＋鍍鋅格柵網，寫不鏽鋼才 SUS304"}），請確認規格與數量再寫入。`);
     if(meta.high)
       metaLines.push(`高空：${meta.high.mode === "none" ? "不用"
         : meta.high.mode === "aerial" ? "高空車 4hr" : "高空車 4hr＋鷹架 10m2"}（${meta.high.reason}）`);
@@ -2976,7 +3131,7 @@ function renderCatalog(){
           style="flex:1">還原原始估價資料</button>` : ""}
     </div>
     ${kind === "labor" ? `<p class="desc strong">工資單價依公司規定（新屋廠設計組不銹鋼配管基準工資 2019/08/05），可修改，但不輕易更新。</p>` : ""}
-    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。標示「推算待確認」者為推算單價（共 122 筆），確認後可在編輯中取消標示；槽鐵／角鐵備註欄含單位重量，估價單備註仍只顯示約幾 M。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價可在估價單設備工資列直接自填，資料庫價格僅作預設帶入。</p>
+    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。標示「推算待確認」者為推算單價（共 130 筆），確認後可在編輯中取消標示；槽鐵／角鐵備註欄含單位重量，估價單備註仍只顯示約幾 M。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價可在估價單設備工資列直接自填，資料庫價格僅作預設帶入。</p>
     <div class="manager-tools">
       <input class="manager-input" id="catalogSearch" type="search"
         placeholder="搜尋名稱或分類關鍵字…" aria-label="搜尋單價項目關鍵字"
@@ -3023,7 +3178,7 @@ function renderCatalog(){
   };
   const restoreBtn = $("restoreSeedBtn");
   if(restoreBtn) restoreBtn.onclick = () => askConfirm("還原原始估價資料",
-    "確定要還原嗎？單價資料庫將回到原始材料 762 筆（含槽鐵／角鐵、氣動閥、異徑三通、碳鋼 sch.40、不鏽鋼軟管等擴充項目，其中推算待確認 122 筆）與工資 295 筆（依公司規定基準工資 2019/08/05，含設備費用 4 筆與設備拆裝 5 筆待定價），您新增或修改的項目會被清除；目前估價草稿與設備資料庫不會被清空。",
+    "確定要還原嗎？單價資料庫將回到原始材料 770 筆（含槽鐵／角鐵、氣動閥、異徑三通、碳鋼 sch.40、不鏽鋼軟管、格柵網等擴充項目，其中推算待確認 130 筆）與工資 295 筆（依公司規定基準工資 2019/08/05，含設備費用 4 筆與設備拆裝 5 筆待定價），您新增或修改的項目會被清除；目前估價草稿與設備資料庫不會被清空。",
     "確定還原", async () => {
       setSaveStatus("保存中…");
       const {error} = await sb.rpc("restore_seed_prices");
