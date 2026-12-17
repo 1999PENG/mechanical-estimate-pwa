@@ -829,9 +829,9 @@ function renderToolbar(){
         <button type="button" data-pricemode="database" aria-pressed="${draft.priceMode === "database"}"
           class="${draft.priceMode === "database" ? "active" : ""}">使用資料庫單價</button>
       </div>
-      <span class="pm-note" role="status">${draft.priceMode === "database"
+      <details class="collapse-box pm-note"><summary>單價來源說明，點此展開</summary><div class="collapse-body" role="status">${draft.priceMode === "database"
         ? `目前使用資料庫單價：${matched} 列已改為資料庫現價，${unmatched} 列資料庫無此項維持原檔單價（列上標示「無此項」）。`
-        : `目前保留原檔單價；資料庫對應 ${matched} 列、無此項 ${unmatched} 列，切換後對應列改用資料庫現價。`}</span>`;
+        : `目前保留原檔單價；資料庫對應 ${matched} 列、無此項 ${unmatched} 列，切換後對應列改用資料庫現價。`}</div></details>`;
     pm.querySelectorAll("[data-pricemode]").forEach((b) =>
       b.onclick = () => switchPriceMode(b.dataset.pricemode));
   } else {
@@ -852,7 +852,7 @@ function renderEquipBar(){
   bar.innerHTML = `<div class="equip-bar" aria-label="選設備">
     <span class="equip-text${list.length ? " selected" : ""}">${list.length
       ? `已選設備（${list.length} 台）：${chips}<span class="dim">（設備本體廠內提供，不列採購價；可再選下一台）</span>`
-      : "機械工程估價：選設備＋工作類型＋單位（可不選，用來區分多台同型設備），確認後直接加入工資列，可選多台；工程名稱請自行填寫；設備本體廠內提供，不列採購價。"}</span>
+      : `<details class="collapse-box"><summary>說明：選設備＋工作類型＋單位，確認後加入工資列，點此展開</summary><div class="collapse-body">機械工程估價：選設備＋工作類型＋單位（可不選，用來區分多台同型設備），確認後直接加入工資列，可選多台；工程名稱請自行填寫；設備本體廠內提供，不列採購價。</div></details>`}</span>
     <button type="button" class="btn-accent" id="pickEquipBtn">${list.length ? "再選一台設備" : "選設備"}</button>
     <button type="button" class="btn-accent-outline" id="autoGenBtn">自動生成</button>
     <button type="button" class="btn-secondary" id="sortMaterialBtn">材料整理排序</button>
@@ -895,8 +895,8 @@ function renderInfoBar(pagesCount){
   const notice = $("previewNotice");
   if(preview){
     notice.classList.remove("hidden");
-    notice.textContent = printNotice ||
-      "列印預覽（Letter 直式、每頁 37 列）：工具列與編輯按鈕不會印出。確認無誤後按「列印」、「下載 PDF」或「下載 Excel」，按「返回編輯」可繼續修改，草稿不會遺失。";
+    notice.innerHTML = `<details class="collapse-box"><summary>列印預覽說明，點此展開</summary><div class="collapse-body">${esc(printNotice ||
+      "列印預覽（Letter 直式、每頁 37 列）：工具列與編輯按鈕不會印出。確認無誤後按「列印」、「下載 PDF」或「下載 Excel」，按「返回編輯」可繼續修改，草稿不會遺失。")}</div></details>`;
   } else notice.classList.add("hidden");
 }
 function applyZoom(){
@@ -1444,7 +1444,7 @@ function openEquipmentPicker(){
   openModal(`<div class="modal-card w-xl picker-card" role="dialog" aria-modal="true" aria-label="選設備">
     <div class="picker-head"><h2>選設備</h2>
       <button type="button" id="peClose">關閉 ✕</button></div>
-    <p class="picker-desc">選一台設備＋工作類型＋單位（可不選），按「加入工資列」直接加入，可重複選多台；選了單位，工資列名稱帶單位前綴，用來區分多台同型設備；工程名稱請自行填寫，選設備不會帶入或覆寫；設備本體廠內提供，不列採購價。</p>
+    <details class="collapse-box"><summary>說明：選設備＋工作類型＋單位，點此展開</summary><div class="collapse-body">選一台設備＋工作類型＋單位（可不選），按「加入工資列」直接加入，可重複選多台；選了單位，工資列名稱帶單位前綴，用來區分多台同型設備；工程名稱請自行填寫，選設備不會帶入或覆寫；設備本體廠內提供，不列採購價。</div></details>
     <div style="margin-top:12px"><input class="manager-input" id="peSearch"
       placeholder="搜尋設備名稱、別名或廠內編號…" aria-label="搜尋設備"></div>
     <div class="picker-filters">
@@ -1480,7 +1480,7 @@ function openEquipmentPicker(){
       </div>
     </div>
     <p class="picker-chosen" id="peChosen" role="status"></p>
-    <div class="picker-actions">
+    <div class="picker-actions sticky-actions">
       <button type="button" class="btn-secondary-text" id="peCancel">取消</button>
       <button type="button" class="btn-accent" id="peConfirm">加入工資列</button>
     </div></div>`, "drawer");
@@ -2591,12 +2591,11 @@ function openAutoGenerate(){
   openModal(`<div class="modal-card w-xl picker-card auto-card" role="dialog" aria-modal="true" aria-label="自動生成估價單">
     <div class="picker-head"><h2>自動生成估價單</h2>
       <button type="button" id="agClose">關閉 ✕</button></div>
-    <button type="button" class="auto-help-toggle" id="agHelpToggle"
-      aria-expanded="false">說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開</button>
-    <div class="auto-help hidden" id="agHelp">
+    <details class="collapse-box"><summary>說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開</summary>
+    <div class="auto-help collapse-body">
       <p>選設備（可多台）＋工作類型＋一句話描述，生成明細草稿預覽；逐列勾選、改數量後確認附加到目前估價單，不覆寫表頭與工程名稱。設備列單價加入後在估價單上自填。</p>
       <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架；鐵件類（工作平台／走道／樓梯／爬梯／欄杆／支撐架／平台，例：一樓半平台向外延伸1M*2M含欄杆，一樓外面往上爬梯）依面積或長寬推算槽鐵／角鐵公斤（預設SS400、寫不鏽鋼才SUS304；欄杆一律1 1/2吋10S不鏽鋼管三道＋立柱，延伸平台外露三邊斜撐，爬梯角鐵踏棍）、格柵網面積（預設鍍鋅30*3t、不鏽鋼SUS304，花紋鋼板資料庫有才帶）、製作安裝、銲接與吊車輔助，明寫面積／長寬數量照寫不放大，預覽標推算理由、信心中。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
-    </div>
+    </div></details>
     <div style="margin-top:12px"><input class="manager-input" id="agSearch"
       placeholder="搜尋設備名稱、別名或廠內編號，點選加入（可多台）…" aria-label="搜尋設備"></div>
     <div class="auto-area-row" id="agAreas" role="group" aria-label="依大區篩選設備">
@@ -2652,6 +2651,10 @@ function openAutoGenerate(){
       <button type="button" class="btn-accent" id="agGenerate">生成明細草稿</button>
     </div>
     <div id="agPreview"></div>
+    <div id="agConfirmBar" class="auto-confirm-bar hidden">
+      <span id="agConfirmTotal" role="status"></span>
+      <button type="button" class="btn-accent" id="agConfirm">確認寫入估價單</button>
+    </div>
   </div>`, "drawer");
   const drawList = () => {
     const hits = filterEquipment(equipment, $("agSearch").value, area, "", "");
@@ -2727,8 +2730,10 @@ function openAutoGenerate(){
   };
   const drawPreview = () => {
     const box = $("agPreview");
-    if(!genRows){ box.innerHTML = ""; return; }
+    const confirmBar = $("agConfirmBar");
+    if(!genRows){ box.innerHTML = ""; confirmBar.classList.add("hidden"); return; }
     if(!genRows.length){
+      confirmBar.classList.add("hidden");
       box.innerHTML = `<p class="picker-empty">生成不到明細：請選設備，或在描述寫管徑與長度／閥（例如「10 吋 20 米，閘刀閥 2 個」）或鐵件（例如「工作平台3M*2M含欄杆樓梯」）。</p>`;
       return;
     }
@@ -2773,18 +2778,16 @@ function openAutoGenerate(){
     const weightHtml = w.rate > 0 ? `
       <label class="auto-weight"><input type="checkbox" id="agWeight"
         ${weightEnabled ? "checked" : ""}>
-        高空試算：推算工資數量已分散調整（試算差額約 ${fmt(w.after - w.before)} 元，
-        明寫數量不增、單價不改、零星工程維持 10% 上限不併入；取消勾選即還原）</label>` : "";
+        高空試算已分散調整（差額約 ${fmt(w.after - w.before)} 元），取消勾選還原</label>` : "";
     box.innerHTML = (metaLines.length
-        ? `<div class="auto-meta-box">${metaLines.map((l) =>
-            `<p>${esc(l)}</p>`).join("")}</div>` : "") +
+        ? `<details class="collapse-box auto-meta-box"><summary>備註標示提醒（${metaLines.length} 項）：${esc(metaLines[0])}</summary><div class="collapse-body">${metaLines.map((l) =>
+            `<p>${esc(l)}</p>`).join("")}</div></details>` : "") +
       section("material", "材料（設備→閥→管→管件→其他）") +
       section("labor", "工資（設備→直管→加工→零件裝配→工具機）") +
-      weightHtml +
-      `<p class="picker-chosen">勾選合計（不含零星與費率）：${fmt(total)} 元</p>
-       <div class="picker-actions">
-         <button type="button" class="btn-accent" id="agConfirm">確認附加到估價單</button>
-       </div>`;
+      weightHtml;
+    confirmBar.classList.remove("hidden");
+    $("agConfirmTotal").textContent =
+      `勾選合計（不含零星與費率）：${fmt(total)} 元`;
     box.querySelectorAll("[data-ag-check]").forEach((c) => c.onchange = () => {
       genRows[Number(c.dataset.agCheck)].checked = c.checked; drawPreview();
     });
@@ -2809,14 +2812,6 @@ function openAutoGenerate(){
       queueSave();
       setSaveStatus(`自動生成已附加材料 ${mat} 列、工資 ${lab} 列到估價單${removedFees ? `，預帶設備費用空白列已移除 ${removedFees} 列` : ""}，表頭與工程名稱未更動；設備列單價請在估價單上自填，數量請再確認。`);
     };
-  };
-  $("agHelpToggle").onclick = () => {
-    const help = $("agHelp");
-    const open = help.classList.toggle("hidden") === false;
-    $("agHelpToggle").setAttribute("aria-expanded", open);
-    $("agHelpToggle").textContent = open
-      ? "說明（點此收合）"
-      : "說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開";
   };
   $("agSearch").oninput = drawList;
   $("agAreas").querySelectorAll("[data-ag-area]").forEach((b) => b.onclick = () => {
@@ -2982,7 +2977,7 @@ function renderEquipment(){
   const form = equipState.form;
   $("tab-equipment").innerHTML = `
     <div class="manager-head">
-      <p class="desc" style="flex:1;min-width:0;margin:0">設備共 ${fmt(equipment.length)} 台：${esc(areaSummary)}。設備本體由其他單位採購，估價只算安裝、維修、拆裝、更換工料。</p>
+      <details class="collapse-box" style="flex:1;min-width:0"><summary>設備共 ${fmt(equipment.length)} 台，點此展開各區台數</summary><div class="collapse-body">${esc(areaSummary)}。設備本體由其他單位採購，估價只算安裝、維修、拆裝、更換工料。</div></details>
       ${isAdmin() ? `<button type="button" class="btn-accent" id="addEquipBtn" style="padding-inline:16px">＋ 新增設備</button>` : ""}
     </div>
     <div class="manager-tools">
@@ -3002,7 +2997,7 @@ function renderEquipment(){
         ${tags.map((t) => `<option value="${esc(t)}" ${equipState.tag === t ? "selected" : ""}>${esc(t)}（${equipment.filter((e) => (e.pipeline_tags || []).includes(t)).length} 台）</option>`).join("")}
       </select>
     </div>
-    ${equipState.tag ? `<p class="desc">管線類別「${esc(equipState.tag)}」為推論整理，待確認；管路附件：${esc((PIPE_ACCESSORIES[equipState.tag] || []).join("、"))}（附件清單供相關項目推薦使用，不列入材料項目）</p>` : ""}
+    ${equipState.tag ? `<details class="collapse-box"><summary>管線類別「${esc(equipState.tag)}」說明，點此展開</summary><div class="collapse-body">管線類別「${esc(equipState.tag)}」為推論整理，待確認；管路附件：${esc((PIPE_ACCESSORIES[equipState.tag] || []).join("、"))}（附件清單供相關項目推薦使用，不列入材料項目）</div></details>` : ""}
     ${form ? equipmentFormHtml(form) : ""}
     <p class="desc" role="status">符合 ${fmt(hits.length)} 台${hits.length > shown.length ? `，顯示前 ${shown.length} 台` : ""}</p>
     ${hits.length === 0
@@ -3161,7 +3156,7 @@ function renderCatalog(){
           style="flex:1">還原原始估價資料</button>` : ""}
     </div>
     ${kind === "labor" ? `<p class="desc strong">工資單價依公司規定（新屋廠設計組不銹鋼配管基準工資 2019/08/05），可修改，但不輕易更新。</p>` : ""}
-    <p class="desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。標示「推算待確認」者為推算單價（共 130 筆），確認後可在編輯中取消標示；槽鐵／角鐵備註欄含單位重量，估價單備註仍只顯示約幾 M。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價可在估價單設備工資列直接自填，資料庫價格僅作預設帶入。</p>
+    <details class="collapse-box"><summary>單價計算與更新說明，點此展開</summary><div class="collapse-body desc">計價單價＝ROUNDUP（基礎單價 × 加權倍數）。直接修改計價單價會標示「手填」，之後改基礎單價或倍數不會自動覆寫，可按「依公式重算」恢復自動計算。修改資料庫不會改動已填入估價明細的金額，重新選取項目時才帶入新單價。材料單價已於 2026-12-14 依上傳的 21 份估價 Excel 明細更新 133 項（取實際單價平均數）；3 項異常同日核准處理：1/2"雙頭立布 87→25 元、槽鐵150*75*6.5t 40→39 元/KG、3"*10S 90ﾟ銲接彎頭保留 385 元；工資單價依公司規定基準工資（2019/08/05），同日核對僅更正 3"牙口球塞閥安裝 279→276 元，其餘未更動，可修改但不輕易更新。標示「推算待確認」者為推算單價（共 130 筆），確認後可在編輯中取消標示；槽鐵／角鐵備註欄含單位重量，估價單備註仍只顯示約幾 M。工資類「設備費用」（鷹架搭設 310 元/m2、堆高機 1,500 元/hr、吊車費用 2,400 元/hr、高空作業車費用 1,700 元/hr）平均單價為估算值，可自行修改；「設備拆裝」（設備安裝／拆除／拆裝／更換、校正／試車配合）單價可在估價單設備工資列直接自填，資料庫價格僅作預設帶入。</div></details>
     <div class="manager-tools">
       <input class="manager-input" id="catalogSearch" type="search"
         placeholder="搜尋名稱或分類關鍵字…" aria-label="搜尋單價項目關鍵字"
@@ -3452,7 +3447,7 @@ function drawOutputs(){
       <button type="button" class="btn-accent-outline" id="manualSaveExcelBtn"
         ${outputState.busy ? "disabled" : ""}>${outputState.busy === "excel" ? "保存中…" : "把目前草稿存為 Excel 成品"}</button>
     </div>
-    <p class="desc">每次下載 PDF 或 Excel 會自動存一份到這裡；也可按上方按鈕把目前草稿存為成品留版（不下載）。要修改之前儲存的估價單，按該筆「載入修改」即可把產出當下的內容載回編輯畫面繼續改，修改後下載會產生新成品、原成品保留不覆寫。同名成品多次產出分開保留，重新整理後仍在。手邊既有的估價單 PDF／Excel 檔案（包含舊成品下載的檔案）可按「載入本機檔案」解析後載入編輯，單價預設保留原檔價格，可在編輯頁切換使用資料庫單價。</p>
+    <details class="collapse-box"><summary>成品保存與載入修改說明，點此展開</summary><div class="collapse-body desc">每次下載 PDF 或 Excel 會自動存一份到這裡；也可按上方按鈕把目前草稿存為成品留版（不下載）。要修改之前儲存的估價單，按該筆「載入修改」即可把產出當下的內容載回編輯畫面繼續改，修改後下載會產生新成品、原成品保留不覆寫。同名成品多次產出分開保留，重新整理後仍在。手邊既有的估價單 PDF／Excel 檔案（包含舊成品下載的檔案）可按「載入本機檔案」解析後載入編輯，單價預設保留原檔價格，可在編輯頁切換使用資料庫單價。</div></details>
     <div class="manager-tools">
       <input class="manager-input" id="outputSearch" type="search"
         placeholder="搜尋工程名稱或檔名…" aria-label="搜尋成品"

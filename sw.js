@@ -1,5 +1,5 @@
 // 只快取程式本身，不快取 Supabase 資料（單價/設備/草稿一律即時讀取）
-const CACHE = "mechanical-estimate-v14";
+const CACHE = "mechanical-estimate-v15";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest",
   "logo.js", "icons/icon.svg",
   "vendor/supabase.js", "vendor/html2canvas.min.js",

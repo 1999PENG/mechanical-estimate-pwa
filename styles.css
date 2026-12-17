@@ -509,3 +509,28 @@ table.manager-table .row-actions button:disabled{opacity:.5}
   color:#8c1d18;padding-inline:4px;font-size:12px;line-height:16px;
   font-weight:700;white-space:nowrap}
 .card-note{font-size:13px;line-height:18px;color:var(--dim);margin:2px 0 0}
+
+/* 長說明收合一行（全 App）＋確認按鈕固定底部常駐 */
+.collapse-box{font-size:14px;line-height:20px;color:var(--dim);min-width:0}
+.collapse-box>summary{display:block;min-height:32px;padding:6px 0;cursor:pointer;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;list-style:none}
+.collapse-box>summary::-webkit-details-marker{display:none}
+.collapse-box>summary::after{content:" ▾";font-weight:700}
+.collapse-box[open]>summary{white-space:normal}
+.collapse-box[open]>summary::after{content:" ▴"}
+.collapse-body{padding:2px 0 8px}
+.collapse-body p{margin:2px 0}
+.auto-meta-box{margin-top:12px;border:1px solid var(--border);border-radius:8px;padding:0 12px}
+.picker-chosen{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.auto-confirm-bar{flex:none;position:sticky;bottom:0;z-index:6;display:flex;align-items:center;gap:12px;
+  margin:12px -16px -16px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));
+  background:var(--surface);border-top:1px solid var(--border);
+  box-shadow:0 -8px 24px rgb(0 0 0/.18)}
+.auto-confirm-bar span{flex:1;min-width:0;font-size:14px;font-weight:700;color:var(--text);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.auto-confirm-bar .btn-accent{flex:none;min-height:52px;padding-inline:20px;font-size:16px;font-weight:700}
+.sticky-actions{flex:none;position:sticky;bottom:0;z-index:6;margin:16px -16px -16px;
+  padding:12px 16px calc(12px + env(safe-area-inset-bottom));
+  background:var(--surface);border-top:1px solid var(--border);
+  box-shadow:0 -8px 24px rgb(0 0 0/.18)}
+.sticky-actions .btn-accent{flex:1;min-height:52px;font-size:16px;font-weight:700}
