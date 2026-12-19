@@ -56,7 +56,7 @@ python3 -m http.server 8765
   對應不到資料庫的列維持原價並標示「無資料庫對應」。
 - **單價資料庫**：管理員可複製項目；新增選項、複製與手動改價會標示「手填」
   （`price_items.is_manual`）。「還原原始資料」把單價還原為種子資料
-  （材料 596＋工資 295，種子存 Supabase 私有表 `seed_price_items`，僅 admin
+  （材料 803＋工資 295，含鐵板／花紋鋼板／防滑板／踢腳板／工作平台配件／萬向輪，種子存 Supabase 私有表 `seed_price_items`，僅 admin
   可讀寫，不在 repo），執行前有確認框。
 
 ## 第三方函式庫（vendor/）

@@ -2243,8 +2243,20 @@ function parseAutoIronwork(text){
   const hasSupportFrame = /支撐架|支架平台/.test(t);
   const hasLadder = /爬梯|直梯/.test(t);
   const hasExtension = /向外延伸|外伸|延伸平台|延伸/.test(t);
-  if(!hasPlatform && !hasWalkway && !hasStairs && !hasRailing &&
-     !hasSupportFrame && !hasLadder) return null;
+  const hasCheckerPlate = /花紋鋼板/.test(t);
+  const hasAntiSlip = /防滑板/.test(t);
+  const hasToePlate = /踢腳板/.test(t);
+  const hasSafetyGate = /安全門/.test(t);
+  const hasSafetyChain = /安全鏈條|鏈條/.test(t);
+  const hasHoistFrame = /檢修吊架|吊架/.test(t);
+  const hasToolRack = /工具架/.test(t);
+  const hasCaster = /萬向輪/.test(t);
+  const hasAccessory = hasToePlate || hasSafetyGate || hasSafetyChain ||
+    hasHoistFrame || hasToolRack || hasCaster;
+  const structural = hasPlatform || hasWalkway || hasStairs || hasRailing ||
+    hasSupportFrame || hasLadder;
+  if(!structural && !hasAccessory && !hasCheckerPlate && !hasAntiSlip)
+    return null;
   const labels = [];
   if(hasPlatform) labels.push("工作平台");
   if(hasWalkway) labels.push("走道");
@@ -2253,6 +2265,14 @@ function parseAutoIronwork(text){
   if(hasSupportFrame) labels.push("支撐架");
   if(hasExtension && hasPlatform) labels.push("延伸平台");
   if(hasLadder) labels.push("爬梯");
+  if(hasCheckerPlate) labels.push("花紋鋼板");
+  if(hasAntiSlip) labels.push("防滑板");
+  if(hasToePlate) labels.push("踢腳板");
+  if(hasSafetyGate) labels.push("安全門");
+  if(hasSafetyChain) labels.push("安全鏈條");
+  if(hasHoistFrame) labels.push("檢修吊架");
+  if(hasToolRack) labels.push("工具架");
+  if(hasCaster) labels.push("萬向輪");
   const stainless = /不鏽鋼|不銹鋼|SUS304/.test(t);
   const dimM = t.match(/(\d+(?:\.\d+)?)\s*(?:M|米|公尺)?\s*[*xX×]\s*(\d+(?:\.\d+)?)\s*(?:M|米|公尺)/i);
   const areaM = t.match(/(\d+(?:\.\d+)?)\s*(?:平方|M2|㎡)/i);
@@ -2305,6 +2325,39 @@ function parseAutoIronwork(text){
     areaBasis += `${areaBasis ? "；" : ""}欄杆${hasExtension && dimM ? "外露三邊" : ""}約 ${railingLen}M，不鏽鋼管三道＋立柱`;
   }
   const ladders = hasLadder ? countNear(["爬梯", "直梯"], "座|組|支", 1) : 0;
+  const countLoose = (keys, units, fallback) => {
+    for(const k of keys){
+      const m = t.match(new RegExp(k + "[^，。；;0-9]{0,4}(\\d+(?:\\.\\d+)?)\\s*(?:" + units + ")"));
+      if(m) return Number(m[1]);
+    }
+    return countNear(keys, units, fallback);
+  };
+  const safetyGates = hasSafetyGate
+    ? countLoose(["安全門"], "樘|組|座", 1) : 0;
+  const safetyChains = hasSafetyChain
+    ? countLoose(["安全鏈條", "鏈條"], "組|條", 1) : 0;
+  const hoistFrames = hasHoistFrame
+    ? countNear(["檢修吊架", "吊架"], "組|座|支", 1) : 0;
+  const toolRacks = hasToolRack
+    ? countNear(["工具架"], "組|座|支", 1) : 0;
+  let casters = 0;
+  if(hasCaster){
+    const explicitCasters = countNear(["萬向輪"], "個|顆|只", 0);
+    const casterSets = countNear(["萬向輪"], "組", 0);
+    casters = explicitCasters || (casterSets ? casterSets * 4 : 4);
+  }
+  let toePlateLen = 0;
+  if(hasToePlate){
+    const explicitToe = countNear(["踢腳板"], "M|米|公尺", 0);
+    toePlateLen = explicitToe || railingLen ||
+      (dimM ? Math.max(0, 2 * (Number(dimM[1]) + Number(dimM[2])) - 1) : 0) ||
+      (platformArea > 0
+        ? Math.max(0, Math.round((4 * Math.sqrt(platformArea) - 1) * 10) / 10)
+        : 10);
+    areaBasis += `${areaBasis ? "；" : ""}踢腳板 H100 約 ${toePlateLen}M`;
+  }
+  if(safetyGates) areaBasis += `${areaBasis ? "；" : ""}自閉安全門 ${safetyGates} 樘`;
+  if(safetyChains) areaBasis += `${areaBasis ? "；" : ""}安全鏈條 ${safetyChains} 組`;
   if(ladders) areaBasis += `${areaBasis ? "；" : ""}爬梯 ${ladders} 座（角鐵踏棍）`;
   if(hasExtension && hasPlatform)
     areaBasis += `${areaBasis ? "；" : ""}延伸平台外露三邊斜撐`;
@@ -2334,7 +2387,13 @@ function parseAutoIronwork(text){
     hasExtension, braceKg, ladderKg, railingPosts, railingPipeM,
     supportFrames, railingLen, channelKg, angleKg, gratingArea,
     gratingSpec: specM ? specM[1].toLowerCase() : "30*3t",
-    checkerPlate: /花紋鋼板/.test(t),
+    checkerPlate: hasCheckerPlate, antiSlip: hasAntiSlip,
+    surfaceSpec: (t.match(/(?:花紋鋼板|防滑板)\s*(3t|4\.5t|6t)/i) || [])[1]
+      ?.toLowerCase() || "4.5t",
+    toePlateLen, safetyGates, safetyChains, hoistFrames, toolRacks,
+    casters, structural,
+    gateDouble: /雙扇/.test(t), chainDouble: /雙道/.test(t),
+    casterSize: (t.match(/萬向輪[^，。；;]*?([456])\s*吋/) || [])[1] || "5",
     noCrane: /不要吊車|不用吊車|免吊車/.test(t),
     areaBasis: areaBasis || labels.join("、")};
 }
@@ -2365,11 +2424,21 @@ function autoIronworkRows(iron){
       `欄杆三道＋立柱${iron.railingPosts}支`);
   }
   if(iron.gratingArea > 0){
-    const checker = iron.checkerPlate
-      ? (catalog.material || []).find((x) => x.name.includes("花紋鋼板"))
+    const surfaceName = iron.checkerPlate
+      ? (iron.stainless
+          ? `不鏽鋼花紋鋼板${iron.surfaceSpec}(SUS304)`
+          : `花紋鋼板${iron.surfaceSpec}(SS400)`)
+      : iron.antiSlip
+        ? (iron.stainless
+            ? `不鏽鋼防滑板${iron.surfaceSpec}(SUS304)`
+            : `防滑板${iron.surfaceSpec}(SS400)`)
+        : null;
+    const surfaceItem = surfaceName
+      ? findAutoItem("material", [surfaceName],
+          iron.checkerPlate ? /花紋鋼板/ : /防滑板/)
       : null;
-    if(checker){
-      mat(checker, iron.gratingArea, `約${iron.gratingArea}M2`);
+    if(surfaceItem){
+      mat(surfaceItem, iron.gratingArea, `約${iron.gratingArea}M2`);
     } else {
       const gratingName = iron.stainless
         ? `不鏽鋼格柵網${iron.gratingSpec}(SUS304)`
@@ -2379,6 +2448,32 @@ function autoIronworkRows(iron){
       mat(gratingItem, iron.gratingArea, `約${iron.gratingArea}M2`);
     }
   }
+  if(iron.toePlateLen > 0){
+    const toeItem = iron.stainless
+      ? findAutoItem("material", ["不鏽鋼踢腳板H100*3t(SUS304)"],
+          /不鏽鋼踢腳板/)
+      : findAutoItem("material", ["踢腳板H100*3t(SS400)"], /踢腳板H100/);
+    mat(toeItem, iron.toePlateLen, `約${iron.toePlateLen}M`);
+  }
+  if(iron.safetyGates > 0)
+    mat(findAutoItem("material",
+      [iron.gateDouble ? "自閉安全門(雙扇)" : "自閉安全門(單扇)"],
+      /自閉安全門/), iron.safetyGates, "開口防護");
+  if(iron.safetyChains > 0)
+    mat(findAutoItem("material",
+      [iron.chainDouble ? "安全鏈條(雙道)" : "安全鏈條(單道)"],
+      /安全鏈條/), iron.safetyChains, "開口防護");
+  if(iron.hoistFrames > 0)
+    mat(findAutoItem("material", ["檢修吊架"], /檢修吊架/),
+      iron.hoistFrames, "");
+  if(iron.toolRacks > 0)
+    mat(findAutoItem("material", ["工具架"], /工具架/),
+      iron.toolRacks, "");
+  if(iron.casters > 0)
+    mat(findAutoItem("material",
+      [`萬向輪含煞車${iron.casterSize}吋`], /萬向輪含煞車/),
+      iron.casters, "含煞車");
+  if(!iron.structural) return rows;
   const fabQty = Math.max(1,
     Math.ceil(Math.max(iron.gratingArea, iron.platformArea +
       iron.walkwayArea, 1) / 2));
@@ -2594,7 +2689,7 @@ function openAutoGenerate(){
     <details class="collapse-box"><summary>說明：選設備＋工作類型＋一句話描述生成明細草稿，點此展開</summary>
     <div class="auto-help collapse-body">
       <p>選設備（可多台）＋工作類型＋一句話描述，生成明細草稿預覽；逐列勾選、改數量後確認附加到目前估價單，不覆寫表頭與工程名稱。設備列單價加入後在估價單上自填。</p>
-      <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架；鐵件類（工作平台／走道／樓梯／爬梯／欄杆／支撐架／平台，例：一樓半平台向外延伸1M*2M含欄杆，一樓外面往上爬梯）依面積或長寬推算槽鐵／角鐵公斤（預設SS400、寫不鏽鋼才SUS304；欄杆一律1 1/2吋10S不鏽鋼管三道＋立柱，延伸平台外露三邊斜撐，爬梯角鐵踏棍）、格柵網面積（預設鍍鋅30*3t、不鏽鋼SUS304，花紋鋼板資料庫有才帶）、製作安裝、銲接與吊車輔助，明寫面積／長寬數量照寫不放大，預覽標推算理由、信心中。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
+      <p>描述可寫管徑、長度、閥、彎頭／法蘭數量、介質（蒸汽／高壓／汽電／壓縮空氣／鍋爐自動 20S+20K，漿料／白水／藥液自動 10S+10K，明寫優先）；敘述提到的設備會自動辨識帶模板，「進某設備」只作接管端點；同尺寸支管用等徑三通不能插管，支管較小才可插管／異徑三通；氣動閥廠內提供不計價；繞管／雜亂自動複雜；高空／屋頂自動帶高空車，提鷹架再加鷹架；鐵件類（工作平台／走道／樓梯／爬梯／欄杆／支撐架／平台，例：一樓半平台向外延伸1M*2M含欄杆，一樓外面往上爬梯）依面積或長寬推算槽鐵／角鐵公斤（預設SS400、寫不鏽鋼才SUS304；欄杆一律1 1/2吋10S不鏽鋼管三道＋立柱，延伸平台外露三邊斜撐，爬梯角鐵踏棍）、格柵網面積（預設鍍鋅30*3t、不鏽鋼SUS304，花紋鋼板／防滑板面材、踢腳板、安全門、安全鏈條、檢修吊架、工具架、萬向輪提到就帶）、製作安裝、銲接與吊車輔助，明寫面積／長寬數量照寫不放大，預覽標推算理由、信心中。逐字稿同音字（散漿機、氣動閥、法蘭、鷹架、堆高機、吊車、漿料、蒸汽、白水、抄紙、乾燥缸）與中文數字（八吋、十米）會自動校正並在預覽標示。</p>
     </div></details>
     <div style="margin-top:12px"><input class="manager-input" id="agSearch"
       placeholder="搜尋設備名稱、別名或廠內編號，點選加入（可多台）…" aria-label="搜尋設備"></div>
@@ -3203,7 +3298,7 @@ function renderCatalog(){
   };
   const restoreBtn = $("restoreSeedBtn");
   if(restoreBtn) restoreBtn.onclick = () => askConfirm("還原原始估價資料",
-    "確定要還原嗎？單價資料庫將回到原始材料 770 筆（含槽鐵／角鐵、氣動閥、異徑三通、碳鋼 sch.40、不鏽鋼軟管、格柵網等擴充項目，其中推算待確認 130 筆）與工資 295 筆（依公司規定基準工資 2019/08/05，含設備費用 4 筆與設備拆裝 5 筆待定價），您新增或修改的項目會被清除；目前估價草稿與設備資料庫不會被清空。",
+    "確定要還原嗎？單價資料庫將回到原始材料 803 筆（含槽鐵／角鐵、氣動閥、異徑三通、碳鋼 sch.40、不鏽鋼軟管、格柵網、鐵板、花紋鋼板、防滑板、踢腳板、工作平台配件、萬向輪等擴充項目，其中推算待確認 163 筆）與工資 295 筆（依公司規定基準工資 2019/08/05，含設備費用 4 筆與設備拆裝 5 筆待定價），您新增或修改的項目會被清除；目前估價草稿與設備資料庫不會被清空。",
     "確定還原", async () => {
       setSaveStatus("保存中…");
       const {error} = await sb.rpc("restore_seed_prices");
